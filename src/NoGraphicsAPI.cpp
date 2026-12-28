@@ -679,6 +679,13 @@ struct TimelineSemaphore
     VkSemaphore semaphore = VK_NULL_HANDLE;
 };
 
+struct FragmentQueries
+{
+    Device* state = nullptr;
+    VkQueryPool pool = VK_NULL_HANDLE;
+    uint32 count = 0;
+};
+
 struct CommandBuffer
 {
     Device* state = nullptr;
@@ -976,6 +983,7 @@ bool supports_gpu_heap_memory(Device& device) noexcept
 bool fits_image_format_properties(const VkImageCreateInfo& image_info, const VkImageFormatProperties& properties) noexcept
 {
     return image_info.extent.width <= properties.maxExtent.width &&
+           (properties.sampleCounts & image_info.samples) != 0 &&
            image_info.extent.height <= properties.maxExtent.height &&
            image_info.extent.depth <= properties.maxExtent.depth &&
            image_info.mipLevels <= properties.maxMipLevels &&
@@ -1129,6 +1137,22 @@ bool select_texture_memory_type(Device& device) noexcept
                 include_texture_heap_alignment(device, requirements);
             }
         }
+    }
+    // Include both multisample layouts in the shared texture heap profile.
+    image_info.imageType = VK_IMAGE_TYPE_2D;
+    image_info.mipLevels = 1;
+    image_info.extent = {.width = probe_2d_size, .height = probe_2d_size, .depth = 1};
+    image_info.samples = VK_SAMPLE_COUNT_4_BIT;
+    constexpr Format multisample_formats[]{Format::rgba16_float, Format::d32_float};
+    for (Format format : multisample_formats)
+    {
+        image_info.format = to_vk(format);
+        image_info.usage = VK_IMAGE_USAGE_SAMPLED_BIT |
+                           (has_depth_aspect(format) ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+        if (!supports_image_create_info(device, image_info)) return false;
+        const VkMemoryRequirements requirements = image_memory_requirements(device, image_info);
+        memory_type_bits &= requirements.memoryTypeBits;
+        include_texture_heap_alignment(device, requirements);
     }
     return device.find_memory_type(memory_type_bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, 1, device.texture_memory_type,
                                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
@@ -1570,10 +1594,12 @@ struct QueriedFeatures
     VkPhysicalDeviceMeshShaderFeaturesEXT mesh_shader{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
     VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR swapchain_maintenance1{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR};
     VkPhysicalDevicePresentTimingFeaturesEXT present_timing{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT};
+    VkPhysicalDeviceShaderFmaFeaturesKHR fma{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR};
 
-    explicit QueriedFeatures(bool presentation, bool include_unified_image_layouts, bool include_address_commands, bool native_heap, bool relative_present)
+    explicit QueriedFeatures(bool presentation, bool include_unified_image_layouts, bool include_address_commands, bool native_heap, bool relative_present, bool include_fma)
     {
-        core.pNext = &vulkan11;
+        core.pNext = include_fma ? static_cast<void*>(&fma) : static_cast<void*>(&vulkan11);
+        fma.pNext = &vulkan11;
         vulkan11.pNext = &vulkan12;
         vulkan12.pNext = &vulkan13;
         vulkan13.pNext = &vulkan14;
@@ -1617,6 +1643,8 @@ struct Candidate
     bool storage_input_output16 = false;
     bool storage_push_constant16 = false;
     bool uniform_buffer16 = false;
+    bool exact_fma32 = false;
+    bool fragment_queries = false;
     bool khr_swapchain_maintenance1 = false;
     bool swapchain_maintenance = false;
     bool relative_present = false;
@@ -1731,13 +1759,15 @@ Error inspect_candidate(VkPhysicalDevice physical_device, VkSurfaceKHR surface, 
         && has_name({extensions, extension_count}, VK_KHR_PRESENT_ID_2_EXTENSION_NAME)
         && has_name({extensions, extension_count}, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
     QueriedFeatures features(surface && (khr_swapchain_maintenance1 || ext_swapchain_maintenance1),
-                             unified_image_layouts_extension, address_commands_extension, native_heap, timing_extensions);
+                             unified_image_layouts_extension, address_commands_extension, native_heap, timing_extensions,
+                             has_name({extensions, extension_count}, VK_KHR_SHADER_FMA_EXTENSION_NAME));
     vkGetPhysicalDeviceFeatures2(physical_device, &features.core);
     struct RequiredFeature { VkBool32 available; const char* name; };
     const RequiredFeature required_features[]{
         {.available = features.core.features.shaderInt16, .name = "shaderInt16"},
         {.available = features.core.features.samplerAnisotropy, .name = "samplerAnisotropy"},
         {.available = features.core.features.depthBiasClamp, .name = "depthBiasClamp"},
+        {.available = features.core.features.depthClamp, .name = "depthClamp"},
         {.available = features.core.features.independentBlend, .name = "independentBlend"},
         {.available = features.core.features.fragmentStoresAndAtomics, .name = "fragmentStoresAndAtomics"},
         {.available = features.core.features.vertexPipelineStoresAndAtomics, .name = "vertexPipelineStoresAndAtomics"},
@@ -1783,6 +1813,8 @@ Error inspect_candidate(VkPhysicalDevice physical_device, VkSurfaceKHR surface, 
     result.storage_input_output16 = features.vulkan11.storageInputOutput16 == VK_TRUE;
     result.storage_push_constant16 = features.vulkan11.storagePushConstant16 == VK_TRUE;
     result.uniform_buffer16 = native_heap && features.vulkan11.uniformAndStorageBuffer16BitAccess == VK_TRUE;
+    result.exact_fma32 = features.fma.shaderFmaFloat32 == VK_TRUE;
+    result.fragment_queries = features.core.features.pipelineStatisticsQuery == VK_TRUE;
     result.khr_swapchain_maintenance1 = khr_swapchain_maintenance1;
     result.relative_present = features.present_timing.presentAtRelativeTime == VK_TRUE;
     result.swapchain_maintenance = surface && features.swapchain_maintenance1.swapchainMaintenance1 == VK_TRUE;
@@ -2208,13 +2240,16 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     }
 
     QueriedFeatures enabled_features(state->swapchain_maintenance, selected.unified_image_layouts, selected.address_commands,
-                                     state->descriptor_heap, selected.relative_present);
+                                     state->descriptor_heap, selected.relative_present, selected.exact_fma32);
+    enabled_features.fma.shaderFmaFloat32 = selected.exact_fma32;
     enabled_features.present_timing.presentAtRelativeTime = selected.relative_present;
     state->texture_compression_etc2 = selected.texture_compression_etc2;
     enabled_features.core.features.imageCubeArray = selected.image_cube_array;
     enabled_features.core.features.samplerAnisotropy = VK_TRUE;
     enabled_features.core.features.shaderInt16 = VK_TRUE;
     enabled_features.core.features.depthBiasClamp = VK_TRUE;
+    enabled_features.core.features.depthClamp = VK_TRUE;
+    enabled_features.core.features.pipelineStatisticsQuery = selected.fragment_queries;
     enabled_features.core.features.independentBlend = VK_TRUE;
     enabled_features.core.features.textureCompressionBC = selected.texture_compression_bc;
     enabled_features.core.features.textureCompressionASTC_LDR = selected.texture_compression_astc;
@@ -2275,11 +2310,12 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
         };
         first_queue += queue_counts[type];
     }
-    const char* enabled_device_extensions[10]{};
+    const char* enabled_device_extensions[11]{};
     uint32 enabled_device_extension_count = 0;
     enabled_device_extensions[enabled_device_extension_count++] = state->descriptor_heap
         ? VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME : VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME;
     if (selected.address_commands) enabled_device_extensions[enabled_device_extension_count++] = VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME;
+    if (selected.exact_fma32) enabled_device_extensions[enabled_device_extension_count++] = VK_KHR_SHADER_FMA_EXTENSION_NAME;
     if (state->descriptor_heap) enabled_device_extensions[enabled_device_extension_count++] = VK_KHR_SHADER_UNTYPED_POINTERS_EXTENSION_NAME;
     if (selected.unified_image_layouts)
     {
@@ -2421,6 +2457,8 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
         .indirect_mesh_draw = true,
         .storage_push_constant16 = selected.storage_push_constant16,
         .storage_root16 = !selected.descriptor_heap || selected.uniform_buffer16,
+        .exact_fma32 = selected.exact_fma32,
+        .fragment_queries = selected.fragment_queries,
         .descriptor_buffer_fallback = !selected.descriptor_heap,
     };
     if (presentation)
@@ -2509,6 +2547,54 @@ void write_timestamp(CommandBuffer* commands, uint64* cpu_destination, Stage sta
     flush_barriers(commands);
     commands->timestamp_destinations[commands->timestamp_count] = cpu_destination;
     vkCmdWriteTimestamp2(commands->command_buffer, to_vk(stage), commands->timestamp_pool, commands->timestamp_count++);
+}
+
+FragmentQueries* create_fragment_queries(Device* device, uint32 count) noexcept
+{
+    assert(device && count);
+    if (!device->caps.fragment_queries) return nullptr;
+    const VkQueryPoolCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+        .queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS,
+        .queryCount = count,
+        .pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT,
+    };
+    VkQueryPool pool = VK_NULL_HANDLE;
+    if (error_from_vk(vkCreateQueryPool(device->device, &info, nullptr, &pool), "vkCreateQueryPool") != Error::none) return nullptr;
+    return new FragmentQueries{.state = device, .pool = pool, .count = count};
+}
+
+void destroy_fragment_queries(FragmentQueries* queries) noexcept
+{
+    if (!queries) return;
+    vkDestroyQueryPool(queries->state->device, queries->pool, nullptr);
+    delete queries;
+}
+
+void reset_fragment_queries(CommandBuffer* commands, FragmentQueries* queries) noexcept
+{
+    assert(commands && queries && commands->state == queries->state);
+    flush_barriers(commands);
+    vkCmdResetQueryPool(commands->command_buffer, queries->pool, 0, queries->count);
+}
+
+void begin_fragment_query(CommandBuffer* commands, FragmentQueries* queries, uint32 index) noexcept
+{
+    assert(commands && queries && commands->state == queries->state && index < queries->count);
+    vkCmdBeginQuery(commands->command_buffer, queries->pool, index, 0);
+}
+
+void end_fragment_query(CommandBuffer* commands, FragmentQueries* queries, uint32 index) noexcept
+{
+    assert(commands && queries && commands->state == queries->state && index < queries->count);
+    vkCmdEndQuery(commands->command_buffer, queries->pool, index);
+}
+
+void read_fragment_queries(FragmentQueries* queries, Span<uint64> results) noexcept
+{
+    assert(queries && results.data && results.size && results.size <= queries->count);
+    assert_vk(vkGetQueryPoolResults(queries->state->device, queries->pool, 0, static_cast<uint32>(results.size),
+                                   sizeof(uint64) * results.size, results.data, sizeof(uint64), VK_QUERY_RESULT_64_BIT));
 }
 
 GpuHeap create_gpu_heap(Device* device, uint64 byte_count, MemoryType memory) noexcept
@@ -3077,6 +3163,9 @@ struct PreparedTexture
 
 void prepare_texture(Device& device, const TextureDesc& desc, PreparedTexture& output) noexcept
 {
+    assert(desc.sample_count == 1 || (desc.sample_count == 4 && desc.type == TextureType::two_d && desc.mip_levels == 1 &&
+                                     (desc.format == Format::rgba16_float || desc.format == Format::d32_float) &&
+                                     !has_flag(desc.usage, TextureUsage::storage)));
     output = {};
     output.format_list.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;
     output.image_info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -3131,7 +3220,7 @@ void prepare_texture(Device& device, const TextureDesc& desc, PreparedTexture& o
         },
         .mipLevels = desc.mip_levels,
         .arrayLayers = desc.layer_count,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .samples = static_cast<VkSampleCountFlagBits>(desc.sample_count),
         .tiling = VK_IMAGE_TILING_OPTIMAL,
         .usage = usage,
         .sharingMode = device.queue_family_count > 1 ? VK_SHARING_MODE_CONCURRENT : VK_SHARING_MODE_EXCLUSIVE,
@@ -3183,6 +3272,11 @@ SizeAlign get_texture_size_align(Device* device, const TextureDesc& desc) noexce
         return {};
     }
     const VkMemoryRequirements requirements = image_memory_requirements(*device, texture.image_info);
+    if (!(requirements.memoryTypeBits & (1u << device->texture_memory_type)) || device->texture_heap_alignment % requirements.alignment != 0)
+    {
+        if (error_callback) error_callback("The texture is incompatible with the selected heap type or alignment.", false);
+        return {};
+    }
     return {
         .size = requirements.size,
         .align = requirements.alignment,
@@ -3679,6 +3773,7 @@ PSO* create_raster_pso(Device* device, const ShaderStage& first_stage, const Sha
     };
     const VkPipelineRasterizationStateCreateInfo rasterization{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+        .depthClampEnable = rasterization_state.depth_clamp,
         .polygonMode = VK_POLYGON_MODE_FILL,
         .cullMode = static_cast<VkCullModeFlags>(rasterization_state.cull == CullMode::none ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT),
         .frontFace = rasterization_state.cull == CullMode::counter_clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE,
@@ -3692,7 +3787,7 @@ PSO* create_raster_pso(Device* device, const ShaderStage& first_stage, const Sha
     };
     const VkPipelineMultisampleStateCreateInfo multisample{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-        .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+        .rasterizationSamples = static_cast<VkSampleCountFlagBits>(rasterization_state.sample_count),
     };
     const VkPipelineDepthStencilStateCreateInfo depth_stencil{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
@@ -4490,6 +4585,9 @@ void begin_render_pass(CommandBuffer* commands, const RenderingDesc& desc, Rende
             .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
             .imageView = attachment.render_view->view,
             .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .resolveMode = attachment.resolve ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE,
+            .resolveImageView = attachment.resolve ? attachment.resolve->view : VK_NULL_HANDLE,
+            .resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL,
             .loadOp = static_cast<VkAttachmentLoadOp>(attachment.load),
             .storeOp = static_cast<VkAttachmentStoreOp>(attachment.store),
             .clearValue = {

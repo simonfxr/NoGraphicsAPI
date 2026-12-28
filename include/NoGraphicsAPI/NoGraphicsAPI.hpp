@@ -25,6 +25,7 @@ struct RenderView;
 struct PSO;
 struct CommandBuffer;
 struct TimelineSemaphore;
+struct FragmentQueries;
 struct GpuHeapOwner;
 struct TextureHeapOwner;
 struct TextureDescriptorHeap;
@@ -457,6 +458,8 @@ struct DeviceCaps
     bool indirect_mesh_draw = false;
     bool storage_push_constant16 = false; // Vulkan-only capability; not needed for 16-bit members of GPU roots.
     bool storage_root16 = false; // GPU roots can contain 16-bit floating-point and integer members.
+    bool exact_fma32 = false; // OpFmaKHR with 32-bit operands.
+    bool fragment_queries = false;
     bool descriptor_buffer_fallback = false; // Vulkan is using the optional descriptor-buffer fallback. Always false on Metal.
 };
 
@@ -514,6 +517,7 @@ struct TextureDesc
     bool mutable_format = false; // Allow format-compatible descriptor views, but could lose DCC.
     bool srgb_views = false; // Allow just the paired sRGB/UNORM views; preserves Metal color compression.
     TextureUsage usage = TextureUsage::sampled;
+    uint32 sample_count = 1; // 4 for single-mip 2D RGBA16F or D32F attachments. No storage or buffer copies.
 };
 
 struct RenderViewDesc
@@ -584,6 +588,8 @@ struct RasterizationState
     float depth_bias_constant = 0.0f;
     float depth_bias_clamp = 0.0f;
     float depth_bias_slope = 0.0f;
+    uint32 sample_count = 1; // Match the attachments, excluding resolve views.
+    bool depth_clamp = false;
 };
 
 struct Viewport
@@ -670,6 +676,7 @@ struct ColorAttachment
     LoadOp load = LoadOp::load;
     StoreOp store = StoreOp::store;
     ClearColor clear = {};
+    RenderView* resolve = nullptr; // Average into a matching single-sample color attachment.
 };
 
 struct DepthAttachment
@@ -825,6 +832,15 @@ void write_timestamp(CommandBuffer* commands, uint64* cpu_destination, Stage sta
 // Retrieve unread timestamps from submitted buffers after every submission from this pool completes. Does not wait.
 // Call before resetting the pool; reset discards unread results. Unsubmitted buffers are ignored.
 void read_timestamps(CommandPool* pool) noexcept;
+
+// Optional fragment shader invocation counts. Reset outside rendering; begin/end each segment inside the same pass.
+// Read the used prefix after submission completes and before resetting the bank.
+[[nodiscard]] FragmentQueries* create_fragment_queries(Device* device, uint32 count) noexcept;
+void destroy_fragment_queries(FragmentQueries* queries) noexcept;
+void reset_fragment_queries(CommandBuffer* commands, FragmentQueries* queries) noexcept;
+void begin_fragment_query(CommandBuffer* commands, FragmentQueries* queries, uint32 index) noexcept;
+void end_fragment_query(CommandBuffer* commands, FragmentQueries* queries, uint32 index) noexcept;
+void read_fragment_queries(FragmentQueries* queries, Span<uint64> results) noexcept;
 
 // Every render pass starts with no graphics PSO. Bind one inside the pass before drawing, including every resumed segment.
 // Render-pass boundaries invalidate the current PSO selection; rebind a compute PSO before dispatching after a render pass.
