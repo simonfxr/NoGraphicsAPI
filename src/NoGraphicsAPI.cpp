@@ -772,6 +772,7 @@ struct Device
     bool descriptor_heap = false;
     bool swapchain_maintenance = false;
     PFN_vkGetSwapchainTimeDomainPropertiesEXT get_time_domains = nullptr;
+    PFN_vkWaitForPresent2KHR wait_present = nullptr;
     uint64 present_interval_ns = 0;
     uint64 max_timeline_value_difference = 0;
     uint64 texture_heap_alignment = 16;
@@ -1487,6 +1488,8 @@ struct Swapchain
     Format format = Format::bgra8_srgb;
     VkColorSpaceKHR color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     VkPresentModeKHR present_mode = VK_PRESENT_MODE_FIFO_KHR;
+    bool present_wait = false;
+    uint64 last_present_id = 0;
     bool relative_present = false;
     uint64_t time_domain_id = 0;
     VkSurfaceTransformFlagBitsKHR transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
@@ -1594,9 +1597,12 @@ struct QueriedFeatures
     VkPhysicalDeviceMeshShaderFeaturesEXT mesh_shader{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
     VkPhysicalDeviceSwapchainMaintenance1FeaturesKHR swapchain_maintenance1{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_KHR};
     VkPhysicalDevicePresentTimingFeaturesEXT present_timing{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT};
+    VkPhysicalDevicePresentId2FeaturesKHR present_id{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR};
+    VkPhysicalDevicePresentWait2FeaturesKHR present_wait{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_2_FEATURES_KHR};
     VkPhysicalDeviceShaderFmaFeaturesKHR fma{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR};
 
-    explicit QueriedFeatures(bool presentation, bool include_unified_image_layouts, bool include_address_commands, bool native_heap, bool relative_present, bool include_fma)
+    explicit QueriedFeatures(bool presentation, bool include_unified_image_layouts, bool include_address_commands, bool native_heap,
+                             bool relative_present, bool include_fma, bool include_present_wait)
     {
         core.pNext = include_fma ? static_cast<void*>(&fma) : static_cast<void*>(&vulkan11);
         fma.pNext = &vulkan11;
@@ -1616,6 +1622,12 @@ struct QueriedFeatures
         }
         if (native_heap) untyped_pointers.pNext = descriptor_buffer.pNext;
         mesh_shader.pNext = presentation ? &swapchain_maintenance1 : nullptr;
+        if (include_present_wait)
+        {
+            present_wait.pNext = mesh_shader.pNext;
+            present_id.pNext = &present_wait;
+            mesh_shader.pNext = &present_id;
+        }
         if (relative_present)
         {
             present_timing.pNext = mesh_shader.pNext;
@@ -1648,6 +1660,7 @@ struct Candidate
     bool khr_swapchain_maintenance1 = false;
     bool swapchain_maintenance = false;
     bool relative_present = false;
+    bool present_wait = false;
     bool descriptor_heap = false;
     VkPhysicalDeviceDescriptorHeapPropertiesEXT heap_properties{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_HEAP_PROPERTIES_EXT};
     VkPhysicalDeviceDescriptorBufferPropertiesEXT descriptor_properties{ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_PROPERTIES_EXT};
@@ -1755,12 +1768,13 @@ Error inspect_candidate(VkPhysicalDevice physical_device, VkSurfaceKHR surface, 
     }
 
     const bool address_commands_extension = has_name({extensions, extension_count}, VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME);
-    const bool timing_extensions = surface && has_name({extensions, extension_count}, VK_EXT_PRESENT_TIMING_EXTENSION_NAME, 3)
-        && has_name({extensions, extension_count}, VK_KHR_PRESENT_ID_2_EXTENSION_NAME)
+    const bool present_id = surface && has_name({extensions, extension_count}, VK_KHR_PRESENT_ID_2_EXTENSION_NAME);
+    const bool present_wait = present_id && has_name({extensions, extension_count}, VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME);
+    const bool timing_extensions = present_id && has_name({extensions, extension_count}, VK_EXT_PRESENT_TIMING_EXTENSION_NAME, 3)
         && has_name({extensions, extension_count}, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
     QueriedFeatures features(surface && (khr_swapchain_maintenance1 || ext_swapchain_maintenance1),
                              unified_image_layouts_extension, address_commands_extension, native_heap, timing_extensions,
-                             has_name({extensions, extension_count}, VK_KHR_SHADER_FMA_EXTENSION_NAME));
+                             has_name({extensions, extension_count}, VK_KHR_SHADER_FMA_EXTENSION_NAME), present_wait);
     vkGetPhysicalDeviceFeatures2(physical_device, &features.core);
     struct RequiredFeature { VkBool32 available; const char* name; };
     const RequiredFeature required_features[]{
@@ -1817,6 +1831,7 @@ Error inspect_candidate(VkPhysicalDevice physical_device, VkSurfaceKHR surface, 
     result.fragment_queries = features.core.features.pipelineStatisticsQuery == VK_TRUE;
     result.khr_swapchain_maintenance1 = khr_swapchain_maintenance1;
     result.relative_present = features.present_timing.presentAtRelativeTime == VK_TRUE;
+    result.present_wait = features.present_id.presentId2 && features.present_wait.presentWait2;
     result.swapchain_maintenance = surface && features.swapchain_maintenance1.swapchainMaintenance1 == VK_TRUE;
 #if defined(NOGRAPHICSAPI_TEST_LEGACY_PRESENTATION)
     result.swapchain_maintenance = false;
@@ -2009,8 +2024,9 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     const char* surface_extension = VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
 #elif defined(__linux__)
     const LinuxWindow* window = static_cast<const LinuxWindow*>(desc.window);
-    assert(!window || (window->display && bool(window->x11_window) != bool(window->wayland_surface)));
-    const char* surface_extension = window && window->wayland_surface ? VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME : VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
+    assert(!window || window->headless || (window->display && bool(window->x11_window) != bool(window->wayland_surface)));
+    const char* surface_extension = window && window->headless ? VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME :
+                                    window && window->wayland_surface ? VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME : VK_KHR_XLIB_SURFACE_EXTENSION_NAME;
 #else
     const char* surface_extension = nullptr;
     if (presentation)
@@ -2159,7 +2175,14 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     if (presentation)
     {
         state->window = window;
-        if (window->wayland_surface)
+        if (window->headless)
+        {
+            const VkHeadlessSurfaceCreateInfoEXT info{.sType = VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT};
+            const PFN_vkCreateHeadlessSurfaceEXT create = load_instance_proc<PFN_vkCreateHeadlessSurfaceEXT>(state->instance, "vkCreateHeadlessSurfaceEXT");
+            if (!create) return fail_device_creation(state, Error::driver_error);
+            error = error_from_vk(create(state->instance, &info, nullptr, &state->surface), "vkCreateHeadlessSurfaceEXT");
+        }
+        else if (window->wayland_surface)
         {
             const VkWaylandSurfaceCreateInfoKHR info{
                 .sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
@@ -2240,7 +2263,9 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     }
 
     QueriedFeatures enabled_features(state->swapchain_maintenance, selected.unified_image_layouts, selected.address_commands,
-                                     state->descriptor_heap, selected.relative_present, selected.exact_fma32);
+                                     state->descriptor_heap, selected.relative_present, selected.exact_fma32, selected.present_wait);
+    enabled_features.present_id.presentId2 = selected.present_wait;
+    enabled_features.present_wait.presentWait2 = selected.present_wait;
     enabled_features.fma.shaderFmaFloat32 = selected.exact_fma32;
     enabled_features.present_timing.presentAtRelativeTime = selected.relative_present;
     state->texture_compression_etc2 = selected.texture_compression_etc2;
@@ -2310,7 +2335,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
         };
         first_queue += queue_counts[type];
     }
-    const char* enabled_device_extensions[11]{};
+    const char* enabled_device_extensions[12]{};
     uint32 enabled_device_extension_count = 0;
     enabled_device_extensions[enabled_device_extension_count++] = state->descriptor_heap
         ? VK_EXT_DESCRIPTOR_HEAP_EXTENSION_NAME : VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME;
@@ -2325,10 +2350,13 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     if (presentation)
     {
         enabled_device_extensions[enabled_device_extension_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+        if (selected.relative_present || selected.present_wait)
+            enabled_device_extensions[enabled_device_extension_count++] = VK_KHR_PRESENT_ID_2_EXTENSION_NAME;
+        if (selected.present_wait)
+            enabled_device_extensions[enabled_device_extension_count++] = VK_KHR_PRESENT_WAIT_2_EXTENSION_NAME;
         if (selected.relative_present)
         {
             enabled_device_extensions[enabled_device_extension_count++] = VK_EXT_PRESENT_TIMING_EXTENSION_NAME;
-            enabled_device_extensions[enabled_device_extension_count++] = VK_KHR_PRESENT_ID_2_EXTENSION_NAME;
             enabled_device_extensions[enabled_device_extension_count++] = VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME;
         }
         if (state->swapchain_maintenance)
@@ -2350,6 +2378,11 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     first_queue = 0;
     if (selected.relative_present)
         state->get_time_domains = load_device_proc<PFN_vkGetSwapchainTimeDomainPropertiesEXT>(state->device, "vkGetSwapchainTimeDomainPropertiesEXT");
+    if (selected.present_wait)
+    {
+        state->wait_present = load_device_proc<PFN_vkWaitForPresent2KHR>(state->device, "vkWaitForPresent2KHR");
+        if (!state->wait_present) return fail_device_creation(state, Error::driver_error);
+    }
     for (uint32 type = 0; type < queue_type_count; ++type)
     {
         for (uint32 index = 0; index < queue_counts[type]; ++index)
@@ -2790,6 +2823,9 @@ Error recreate_swapchain(Swapchain& swapchain) noexcept
         .sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR,
         .pNext = device.get_time_domains && swapchain.present_mode == VK_PRESENT_MODE_FIFO_KHR ? &timing_caps : nullptr,
     };
+    VkSurfaceCapabilitiesPresentWait2KHR wait{.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_WAIT_2_KHR, .pNext = capabilities_info.pNext};
+    VkSurfaceCapabilitiesPresentId2KHR id{.sType = VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_PRESENT_ID_2_KHR, .pNext = &wait};
+    if (device.wait_present) capabilities_info.pNext = &id;
     Error error = error_from_vk(vkGetPhysicalDeviceSurfaceCapabilities2KHR(device.physical_device, &surface_info, &capabilities_info),
         "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
     if (error != Error::none)
@@ -2857,10 +2893,14 @@ Error recreate_swapchain(Swapchain& swapchain) noexcept
         .presentModeCount = 1,
         .pPresentModes = &swapchain.present_mode,
     };
+    const bool present_wait = id.presentId2Supported && wait.presentWait2Supported;
+    VkSwapchainCreateFlagsKHR flags = 0;
+    if (timing_caps.presentAtRelativeTimeSupported) flags |= VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT;
+    if (present_wait) flags |= VK_SWAPCHAIN_CREATE_PRESENT_ID_2_BIT_KHR | VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR;
     const VkSwapchainCreateInfoKHR create_info{
         .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
         .pNext = device.swapchain_maintenance ? &present_modes_info : nullptr,
-        .flags = timing_caps.presentAtRelativeTimeSupported ? VkSwapchainCreateFlagsKHR(VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT) : 0u,
+        .flags = flags,
         .surface = device.surface,
         .minImageCount = requested_image_count,
         .imageFormat = requested_format,
@@ -2948,6 +2988,8 @@ Error recreate_swapchain(Swapchain& swapchain) noexcept
     }
     retire_swapchain_handle(swapchain);
     swapchain.handle = new_handle;
+    swapchain.present_wait = present_wait;
+    swapchain.last_present_id = 0;
     swapchain.relative_present = false;
     if (timing_caps.presentAtRelativeTimeSupported)
     {
@@ -3016,8 +3058,15 @@ Error set_swapchain_vsync(Device* device, bool enabled) noexcept
 {
     assert(device && !device->acquired_swapchain);
     if (!device->swapchain) return Error::unsupported;
+    return set_swapchain_present_mode(device, static_cast<PresentMode>(present_mode(*device, enabled)));
+}
+
+Error set_swapchain_present_mode(Device* device, PresentMode mode) noexcept
+{
+    assert(device && !device->acquired_swapchain);
+    if (!device->swapchain) return Error::unsupported;
     Swapchain& swapchain = *device->swapchain;
-    const VkPresentModeKHR requested = present_mode(*device, enabled);
+    const VkPresentModeKHR requested = static_cast<VkPresentModeKHR>(mode);
     if (swapchain.present_mode == requested) return Error::none;
     const VkPresentModeKHR previous = swapchain.present_mode;
     swapchain.present_mode = requested;
@@ -3028,6 +3077,36 @@ Error set_swapchain_vsync(Device* device, bool enabled) noexcept
         if (!swapchain.handle) require_error(recreate_swapchain(swapchain), "Swapchain recreation");
     }
     return error;
+}
+
+Presentation get_presentation(Device* device) noexcept
+{
+    assert(device && device->swapchain);
+    const Swapchain& chain = *device->swapchain;
+    if (!chain.width || !chain.height) return {};
+    return {.mode = static_cast<PresentMode>(chain.present_mode), .image_count = chain.image_count,
+            .present_wait = chain.present_wait, .last_present_id = chain.last_present_id};
+}
+
+PresentWait wait_for_present(Device* device, uint32 limit, uint64 timeout_ns) noexcept
+{
+    assert(device && device->swapchain && !device->acquired_swapchain);
+    Swapchain& chain = *device->swapchain;
+    if (!limit || !chain.present_wait || chain.last_present_id < limit || chain.recreate_required) return PresentWait::skipped;
+#if defined(__linux__)
+    if (device->window->extent.x != device->requested_extent.x || device->window->extent.y != device->requested_extent.y) return PresentWait::skipped;
+#endif
+    const VkPresentWait2InfoKHR info{.sType = VK_STRUCTURE_TYPE_PRESENT_WAIT_2_INFO_KHR,
+        .presentId = chain.last_present_id - limit + 1, .timeout = timeout_ns};
+    const VkResult result = device->wait_present(device->device, chain.handle, &info);
+    if (result == VK_TIMEOUT) return PresentWait::timeout;
+    if (result == VK_ERROR_OUT_OF_DATE_KHR)
+    {
+        chain.recreate_required = true;
+        return PresentWait::skipped;
+    }
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) abort_vk_failure(result, "vkWaitForPresent2KHR");
+    return PresentWait::complete;
 }
 
 bool set_present_interval(Device* device, uint64 nanoseconds) noexcept
@@ -4270,9 +4349,13 @@ void submit_and_present(Device* device, const SubmitDesc& desc) noexcept
         .targetTimeDomainPresentStage = VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT};
     const VkPresentTimingsInfoEXT timings{.sType = VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT,
         .pNext = device->swapchain_maintenance ? &fence_info : nullptr, .swapchainCount = 1, .pTimingInfos = &timing};
+    const uint64 id = swapchain->last_present_id + 1;
+    const VkPresentId2KHR ids{.sType = VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR,
+        .pNext = swapchain->relative_present && device->present_interval_ns ? &timings : timings.pNext,
+        .swapchainCount = 1, .pPresentIds = &id};
     const VkPresentInfoKHR present_info{
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-        .pNext = swapchain->relative_present && device->present_interval_ns ? &timings : timings.pNext,
+        .pNext = swapchain->present_wait ? &ids : ids.pNext,
         .waitSemaphoreCount = 1,
         .pWaitSemaphores = &rendered,
         .swapchainCount = 1,
@@ -4280,6 +4363,7 @@ void submit_and_present(Device* device, const SubmitDesc& desc) noexcept
         .pImageIndices = &swapchain->image_index,
     };
     const VkResult result = vkQueuePresentKHR(device->queues[0].queue, &present_info);
+    if (swapchain->present_wait && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) swapchain->last_present_id = id;
     present_context.present_pending = true;
     present_context.swapchain = swapchain->handle;
     swapchain->present_context = nullptr;

@@ -465,14 +465,26 @@ struct DeviceCaps
 
 enum class ColorSpace : uint32 { srgb, extended_srgb_linear };
 
+enum class PresentMode : uint32 { immediate = 0, mailbox = 1, fifo = 2, adaptive = 3 };
+enum class PresentWait : uint32 { skipped, timeout, complete };
+
+struct Presentation
+{
+    PresentMode mode = PresentMode::fifo;
+    uint32 image_count = 0;
+    bool present_wait = false;
+    uint64 last_present_id = 0; // Zero until an ID is submitted on this swapchain.
+};
+
 #if defined(__linux__)
-// Supply a display and exactly one native window handle. Keep extent current in drawable pixels on Wayland.
+// Unless headless, supply a display and exactly one native window handle. Keep extent current in drawable pixels on Wayland.
 struct LinuxWindow
 {
     void* display = nullptr; // wl_display* or Display*
     void* wayland_surface = nullptr; // wl_surface*
     unsigned long x11_window = 0; // Xlib Window
     uint32x2 extent{};
+    bool headless = false; // VK_EXT_headless_surface instead of a native window.
 };
 #endif
 
@@ -734,6 +746,10 @@ void destroy_device(Device* device) noexcept;
 [[nodiscard]] Error set_swapchain_format(Device* device, Format format, ColorSpace color_space) noexcept;
 // Call after wait_idle, outside an acquired frame. Unsupported modes leave the current mode unchanged.
 [[nodiscard]] Error set_swapchain_vsync(Device* device, bool enabled) noexcept;
+[[nodiscard]] Error set_swapchain_present_mode(Device* device, PresentMode mode) noexcept;
+[[nodiscard]] Presentation get_presentation(Device* device) noexcept;
+// Wait for the oldest excess ID before polling input. Retry a timeout without submitting. A zero limit disables waiting.
+[[nodiscard]] PresentWait wait_for_present(Device* device, uint32 limit, uint64 timeout_ns) noexcept;
 // Request spacing between displayed frames, in nanoseconds (zero disables it). Returns whether the current swapchain supports it.
 [[nodiscard]] bool set_present_interval(Device* device, uint64 nanoseconds) noexcept;
 
