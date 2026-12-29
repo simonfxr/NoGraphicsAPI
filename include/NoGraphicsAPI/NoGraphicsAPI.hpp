@@ -605,6 +605,7 @@ struct RasterizationState
     float depth_bias_slope = 0.0f;
     uint32 sample_count = 1; // Match the attachments, excluding resolve views.
     bool depth_clamp = false;
+    bool wireframe = false; // Rasterize triangle edges, one pixel wide (Vulkan).
 };
 
 struct Viewport

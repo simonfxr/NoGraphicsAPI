@@ -1803,6 +1803,7 @@ Error inspect_candidate(VkPhysicalDevice physical_device, VkSurfaceKHR surface, 
         {.available = features.core.features.samplerAnisotropy, .name = "samplerAnisotropy"},
         {.available = features.core.features.depthBiasClamp, .name = "depthBiasClamp"},
         {.available = features.core.features.depthClamp, .name = "depthClamp"},
+        {.available = features.core.features.fillModeNonSolid, .name = "fillModeNonSolid"},
         {.available = features.core.features.independentBlend, .name = "independentBlend"},
         {.available = features.core.features.fragmentStoresAndAtomics, .name = "fragmentStoresAndAtomics"},
         {.available = features.core.features.vertexPipelineStoresAndAtomics, .name = "vertexPipelineStoresAndAtomics"},
@@ -2295,6 +2296,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     enabled_features.core.features.shaderInt16 = VK_TRUE;
     enabled_features.core.features.depthBiasClamp = VK_TRUE;
     enabled_features.core.features.depthClamp = VK_TRUE;
+    enabled_features.core.features.fillModeNonSolid = VK_TRUE;
     enabled_features.core.features.pipelineStatisticsQuery = selected.fragment_queries;
     enabled_features.core.features.independentBlend = VK_TRUE;
     enabled_features.core.features.textureCompressionBC = selected.texture_compression_bc;
@@ -3884,7 +3886,7 @@ PSO* create_raster_pso(Device* device, const ShaderStage& first_stage, const Sha
     const VkPipelineRasterizationStateCreateInfo rasterization{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
         .depthClampEnable = rasterization_state.depth_clamp,
-        .polygonMode = VK_POLYGON_MODE_FILL,
+        .polygonMode = rasterization_state.wireframe ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL,
         .cullMode = static_cast<VkCullModeFlags>(rasterization_state.cull == CullMode::none ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT),
         .frontFace = rasterization_state.cull == CullMode::counter_clockwise ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE,
         .depthBiasEnable = rasterization_state.depth_bias_constant != 0.0f ||
