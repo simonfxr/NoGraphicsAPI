@@ -72,6 +72,7 @@ void report_vk_failure(VkResult result, const char* operation, bool fatal, uint6
     switch (result)
     {
     case VK_TIMEOUT: reason = "VK_TIMEOUT (operation timed out)"; break;
+    case VK_ERROR_SURFACE_LOST_KHR: reason = "VK_ERROR_SURFACE_LOST_KHR (display surface lost)"; break;
     case VK_ERROR_INITIALIZATION_FAILED: reason = "VK_ERROR_INITIALIZATION_FAILED (graphics initialization failed)"; break;
     case VK_ERROR_OUT_OF_HOST_MEMORY: reason = "VK_ERROR_OUT_OF_HOST_MEMORY (not enough system memory)"; break;
     case VK_ERROR_OUT_OF_DEVICE_MEMORY: reason = "VK_ERROR_OUT_OF_DEVICE_MEMORY (not enough GPU memory or CPU-visible GPU memory)"; break;
@@ -3177,6 +3178,7 @@ SwapchainFrame acquire(CommandBuffer* commands) noexcept
     detail::PresentContext* present_context = nullptr;
     // A hidden window can hold back both its fences and its images. Give up unchanged, so the next call retries the same context.
     constexpr uint64 timeout_ns = 100'000'000;
+    bool retried = false;
 #if defined(__linux__)
     // Neither compositor has to invalidate the old swapchain on resize.
     if (device->window->extent.x != device->requested_extent.x || device->window->extent.y != device->requested_extent.y)
@@ -3214,6 +3216,9 @@ SwapchainFrame acquire(CommandBuffer* commands) noexcept
         if (result == VK_ERROR_OUT_OF_DATE_KHR)
         {
             swapchain->recreate_required = true;
+            // If resizing invalidates even the replacement, let the caller pump window events before trying again.
+            if (retried) return {};
+            retried = true;
             continue;
         }
         if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)

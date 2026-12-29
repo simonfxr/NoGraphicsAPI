@@ -764,7 +764,7 @@ void wait_idle(Device* device) noexcept;
 
 // Acquire outside a render pass. Later buffers in the same presentation submission may also access the returned image.
 // submit_and_present prepares the image for presentation after all submitted buffers.
-// Empty while the drawable extent is zero or when the window releases no image in time, for example while hidden. Retry later.
+// Empty on zero extent, timeout or repeated out-of-date images. Pump window events and retry later.
 // A nonempty acquire must be submitted with submit_and_present on queue zero.
 [[nodiscard]] SwapchainFrame acquire(CommandBuffer* commands) noexcept;
 void submit_and_present(Device* device, const SubmitDesc& desc) noexcept;
