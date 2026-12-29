@@ -2925,6 +2925,11 @@ Error recreate_swapchain(Swapchain& swapchain) noexcept
     }
 
     uint32 requested_image_count = device.present_context_count;
+#if defined(_WIN32)
+    // Windows drivers accept two images. Then a frame that misses a refresh blocks rendering until the next one: 60 Hz drops to 30.
+    // Elsewhere the driver's minimum per present mode stands. More images there could only add latency.
+    if (requested_image_count < 3) requested_image_count = 3;
+#endif
     if (requested_image_count < capabilities.minImageCount) requested_image_count = capabilities.minImageCount;
     if (capabilities.maxImageCount != 0 && requested_image_count > capabilities.maxImageCount) requested_image_count = capabilities.maxImageCount;
     if (requested_image_count == 0 || requested_image_count > max_swapchain_images) return Error::unsupported;
