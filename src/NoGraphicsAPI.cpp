@@ -927,7 +927,7 @@ struct Device
     [[nodiscard]] Error create_present_context(detail::PresentContext& context) noexcept;
     void destroy_present_context(detail::PresentContext& context) noexcept;
     void finish_present_context(detail::PresentContext& context) noexcept;
-    void wait_present_context(detail::PresentContext& context) noexcept;
+    bool wait_present_context(detail::PresentContext& context, uint64 timeout_ns = ~uint64{0}) noexcept;
     void poll_present_contexts() noexcept;
     void queue_retired_swapchain(detail::RetiredSwapchain& retired) noexcept;
     void drain_contexts() noexcept;
@@ -1304,13 +1304,17 @@ void Device::finish_present_context(detail::PresentContext& context) noexcept
     }
 }
 
-void Device::wait_present_context(detail::PresentContext& context) noexcept
+bool Device::wait_present_context(detail::PresentContext& context, uint64 timeout_ns) noexcept
 {
     if (!context.present_pending)
-        return;
-    assert_vk(vkWaitForFences(device, 1, &context.presented, VK_TRUE, ~uint64{0}));
+        return true;
+    const VkResult result = vkWaitForFences(device, 1, &context.presented, VK_TRUE, timeout_ns);
+    if (result == VK_TIMEOUT)
+        return false;
+    assert_vk(result);
     context.present_pending = false;
     finish_present_context(context);
+    return true;
 }
 
 void Device::poll_present_contexts() noexcept
@@ -3153,6 +3157,8 @@ SwapchainFrame acquire(CommandBuffer* commands) noexcept
 
     Swapchain* swapchain = device->swapchain;
     detail::PresentContext* present_context = nullptr;
+    // A hidden window can hold back both its fences and its images. Give up unchanged, so the next call retries the same context.
+    constexpr uint64 timeout_ns = 100'000'000;
 #if defined(__linux__)
     // Neither compositor has to invalidate the old swapchain on resize.
     if (device->window->extent.x != device->requested_extent.x || device->window->extent.y != device->requested_extent.y)
@@ -3173,7 +3179,8 @@ SwapchainFrame acquire(CommandBuffer* commands) noexcept
         if (!present_context)
         {
             present_context = &device->present_contexts[device->next_present_context];
-            device->wait_present_context(*present_context);
+            if (!device->wait_present_context(*present_context, timeout_ns))
+                return {};
             assert(!present_context->present_pending && !present_context->swapchain);
         }
 
@@ -3181,10 +3188,11 @@ SwapchainFrame acquire(CommandBuffer* commands) noexcept
         const VkResult result = vkAcquireNextImageKHR(
             device->device,
             swapchain->handle,
-            ~uint64{0},
+            timeout_ns,
             present_context->acquired,
             VK_NULL_HANDLE,
             &image_index);
+        if (result == VK_TIMEOUT) return {};
         if (result == VK_ERROR_OUT_OF_DATE_KHR)
         {
             swapchain->recreate_required = true;
