@@ -10,7 +10,7 @@ GPU pointers for data, heap indices for textures, and one GPU pointer to the arg
 
 Metal and Vulkan are supported native backends. CMake selects Metal on macOS/iOS and Vulkan on Windows/Linux.
 Both use the same C++ API and Slang sources. Linux supports headless, Wayland and X11 devices.
-An experimental [D3D12 backend](docs/d3d12-support.md) for Windows has only run on a software device; applications supply its DXIL.
+An experimental [D3D12 backend](docs/d3d12-support.md) for Windows has run on one GPU and a software device; applications supply its DXIL.
 
 ## What changes from classic rendering?
 

@@ -972,7 +972,9 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
         device->factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing));
         device->swapchain = new Swapchain{
             .window = static_cast<HWND>(desc.window),
-            .image_count = desc.desired_swapchain_image_count < 2 ? 2 : desc.desired_swapchain_image_count, // The flip model's minimum.
+            // The flip model works with two images, but then a frame that misses a refresh blocks rendering until the next one: 60 Hz
+            // drops to 30. A Radeon RX 6500 XT then also takes four times as long per frame, which keeps it there.
+            .image_count = desc.desired_swapchain_image_count < 3 ? 3 : desc.desired_swapchain_image_count,
             .format = desc.swapchain_format,
             .color_space = desc.swapchain_color_space,
             .present_mode = desc.vsync ? PresentMode::fifo : PresentMode::immediate,

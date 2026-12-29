@@ -4,7 +4,7 @@ D3D12 implements the same GPU-pointer and descriptor-heap model as [Vulkan](vulk
 Select it with `-DNOGRAPHICSAPI_BACKEND=d3d12`; it needs no Vulkan SDK. `DeviceCaps::backend` tells an application
 which shader code to supply. This page is also the reference for compilers that produce that code.
 
-**The backend has only run on WARP, Microsoft's software device.** See [what is untested](#validation-and-what-is-untested).
+**The backend has run on a Radeon RX 6500 XT and on WARP, Microsoft's software device.** See [what is untested](#validation-and-what-is-untested).
 
 ## Requirements
 
@@ -108,7 +108,7 @@ The device has one general queue. Requests for compute-only or copy-only queues 
 `DeviceCaps::indirect_mesh_draw` is false. D3D12 has 24-bit depth only together with stencil: `d24_unorm` leaves that plane unused, and
 `sampled_depth` is `d32_float`. sRGB R8 and RG8, `r5g5b5a1_unorm`, `bgra8_uint`, `s8_uint`, ETC2 and ASTC formats are unsupported.
 
-Presentation uses a flip-model swapchain with a frame latency waitable object. `immediate` needs tearing support, `adaptive` is unavailable,
+Presentation uses a flip-model swapchain of at least three images with a frame latency waitable object. `immediate` needs tearing support, `adaptive` is unavailable,
 and `set_present_interval()` returns false. `rgba16_float` requires `ColorSpace::extended_srgb_linear`.
 
 ## Validation and what is untested
@@ -116,5 +116,6 @@ and `set_present_interval()` returns false. `rgba16_float` requires `ColorSpace:
 Set `NGA_D3D12_DEBUG=1` for the debug layer or `2` to add GPU-based validation, which needs the Windows *Graphics Tools* feature. Messages go
 to the error callback, or to stderr without one. CTest runs `test_d3d12` both ways. It needs `dxc`, found on `PATH` or given as `NOGRAPHICSAPI_DXC`.
 
-WARP does not reorder work and passes the tests even without global barriers. Missing or too narrow barriers, performance and drivers remain
-untested until the backend runs on a GPU. So do GPU heaps over 2 GiB and all of presentation, because the tests had no desktop.
+Applications have run on a Radeon RX 6500 XT (driver 32.0.21045) with correct pictures and in a window with the `fifo`, `mailbox` and
+`immediate` modes. The tests themselves have run only on WARP, which does not reorder work and passes them even without global barriers.
+So missing or too narrow barriers can go unnoticed. Other vendors' drivers and GPU heaps over 2 GiB are untested.
