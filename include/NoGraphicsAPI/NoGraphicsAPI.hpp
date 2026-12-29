@@ -141,6 +141,7 @@ enum class Format : uint8
     rg11b10_float,
 
     d16_unorm,
+    d24_unorm,
     d24_unorm_s8_uint,
     d32_float,
     s8_uint,
@@ -211,12 +212,13 @@ struct TextureFormatInfo
     case Format::r32_float:
     case Format::rgb10a2_unorm:
     case Format::rg11b10_float:
+    case Format::d24_unorm:
     case Format::d24_unorm_s8_uint:
     case Format::d32_float:
         return {
             .block_extent = {.x = 1, .y = 1},
             .bytes_per_block = 4,
-            .depth = format == Format::d24_unorm_s8_uint || format == Format::d32_float,
+            .depth = format == Format::d24_unorm || format == Format::d24_unorm_s8_uint || format == Format::d32_float,
             .stencil = format == Format::d24_unorm_s8_uint,
         };
     case Format::rgba16_unorm:
@@ -450,6 +452,7 @@ struct DeviceCaps
     uint64 root_alignment = 16;
     // Common element size for suballocating TextureHeap storage; every SizeAlign::align divides this value.
     uint64 texture_heap_alignment = 0;
+    Format sampled_depth = Format::d32_float; // Prefer X8_D24 when supported at both 1x and 4x.
     float timestamp_period_ns = 0.0f; // Nanoseconds per timestamp tick; zero when profiling is unavailable.
     uint32 sub_texel_precision_bits = 0; // Fractional filtering precision, for conservative sampled-field bounds.
     bool texture_compression_bc = false;
@@ -529,7 +532,7 @@ struct TextureDesc
     bool mutable_format = false; // Allow format-compatible descriptor views, but could lose DCC.
     bool srgb_views = false; // Allow just the paired sRGB/UNORM views; preserves Metal color compression.
     TextureUsage usage = TextureUsage::sampled;
-    uint32 sample_count = 1; // 4 for single-mip 2D RGBA16F or D32F attachments. No storage or buffer copies.
+    uint32 sample_count = 1; // 4 for single-mip 2D RGBA16F, D32F or sampled_depth attachments. No storage or buffer copies.
 };
 
 struct RenderViewDesc

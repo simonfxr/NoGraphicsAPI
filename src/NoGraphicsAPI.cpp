@@ -249,6 +249,7 @@ VkFormat to_vk(Format format)
     case Format::rgb10a2_unorm: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
     case Format::rg11b10_float: return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
     case Format::d16_unorm: return VK_FORMAT_D16_UNORM;
+    case Format::d24_unorm: return VK_FORMAT_X8_D24_UNORM_PACK32;
     case Format::d24_unorm_s8_uint: return VK_FORMAT_D24_UNORM_S8_UINT;
     case Format::d32_float: return VK_FORMAT_D32_SFLOAT;
     case Format::s8_uint: return VK_FORMAT_S8_UINT;
@@ -1032,7 +1033,7 @@ void include_texture_heap_alignment(Device& device, const VkMemoryRequirements& 
         device.texture_heap_alignment = requirements.alignment;
 }
 
-bool select_texture_memory_type(Device& device) noexcept
+bool select_texture_memory_type(Device& device, Format& sampled_depth) noexcept
 {
     const VkFormatFeatureFlags2 color_features = device.format_features[static_cast<uint32>(Format::rgba8_unorm)];
     if ((color_features & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT) == 0)
@@ -1155,8 +1156,23 @@ bool select_texture_memory_type(Device& device) noexcept
         memory_type_bits &= requirements.memoryTypeBits;
         include_texture_heap_alignment(device, requirements);
     }
-    return device.find_memory_type(memory_type_bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, 1, device.texture_memory_type,
-                                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    if (!device.find_memory_type(memory_type_bits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0, 1, device.texture_memory_type,
+                                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+        return false;
+
+    // X8_D24 is optional. It must fit the same heap as the required formats.
+    image_info.format = VK_FORMAT_X8_D24_UNORM_PACK32;
+    image_info.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    for (VkSampleCountFlagBits samples : {VK_SAMPLE_COUNT_1_BIT, VK_SAMPLE_COUNT_4_BIT})
+    {
+        image_info.samples = samples;
+        if (!supports_image_create_info(device, image_info)) return true;
+        const VkMemoryRequirements requirements = image_memory_requirements(device, image_info);
+        if (!(requirements.memoryTypeBits & (1u << device.texture_memory_type))) return true;
+        include_texture_heap_alignment(device, requirements);
+    }
+    sampled_depth = Format::d24_unorm;
+    return true;
 }
 
 void destroy_owned_swapchain(Device& device) noexcept;
@@ -2398,7 +2414,8 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
             vkGetDeviceQueue(state->device, queue.family_index, index, &queue.queue);
         }
     }
-    if (!supports_gpu_heap_memory(*state) || !select_texture_memory_type(*state))
+    Format sampled_depth = Format::d32_float;
+    if (!supports_gpu_heap_memory(*state) || !select_texture_memory_type(*state, sampled_depth))
         return fail_device_creation(state, Error::unsupported);
 
     if (state->descriptor_heap)
@@ -2486,6 +2503,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
         .root_alignment = state->descriptor_heap && selected.properties.limits.minUniformBufferOffsetAlignment > gpu_allocation_alignment
             ? selected.properties.limits.minUniformBufferOffsetAlignment : gpu_allocation_alignment,
         .texture_heap_alignment = state->texture_heap_alignment,
+        .sampled_depth = sampled_depth,
         .timestamp_period_ns = selected.properties.limits.timestampPeriod,
         .sub_texel_precision_bits = selected.properties.limits.subTexelPrecisionBits,
         .texture_compression_bc = selected.texture_compression_bc,
@@ -3251,7 +3269,7 @@ struct PreparedTexture
 void prepare_texture(Device& device, const TextureDesc& desc, PreparedTexture& output) noexcept
 {
     assert(desc.sample_count == 1 || (desc.sample_count == 4 && desc.type == TextureType::two_d && desc.mip_levels == 1 &&
-                                     (desc.format == Format::rgba16_float || desc.format == Format::d32_float) &&
+                                     (desc.format == Format::rgba16_float || desc.format == Format::d32_float || desc.format == device.caps.sampled_depth) &&
                                      !has_flag(desc.usage, TextureUsage::storage)));
     output = {};
     output.format_list.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO;

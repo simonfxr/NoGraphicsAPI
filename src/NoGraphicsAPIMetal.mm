@@ -100,6 +100,7 @@ MTLPixelFormat pixel_format(Format format)
     case Format::r5g5b5a1_unorm: return MTLPixelFormatA1BGR5Unorm;
     case Format::r5g6b5_unorm: return MTLPixelFormatB5G6R5Unorm;
     case Format::bgra8_uint:
+    case Format::d24_unorm:
     case Format::d24_unorm_s8_uint:
     case Format::undefined: return MTLPixelFormatInvalid;
     }

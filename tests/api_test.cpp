@@ -251,7 +251,8 @@ constexpr gpu::Format texture_formats[]{
     gpu::Format::r16_float,     gpu::Format::rg16_float,    gpu::Format::rgba16_float,
     gpu::Format::r32_float,     gpu::Format::rg32_float,    gpu::Format::rgba32_float,
     gpu::Format::rgb10a2_unorm,
-    gpu::Format::rg11b10_float, gpu::Format::d16_unorm,     gpu::Format::d24_unorm_s8_uint,
+    gpu::Format::rg11b10_float, gpu::Format::d16_unorm,     gpu::Format::d24_unorm,
+    gpu::Format::d24_unorm_s8_uint,
     gpu::Format::d32_float,     gpu::Format::s8_uint,       gpu::Format::d32_float_s8_uint,
     gpu::Format::eac_rg,        gpu::Format::astc_4x4_srgb, gpu::Format::astc_4x4_unorm,
     gpu::Format::bc3_srgb,      gpu::Format::bc3_unorm,     gpu::Format::bc5_rg,
@@ -282,6 +283,8 @@ static_assert(gpu::get_texture_format_info(gpu::Format::bc6h_ufloat).block_exten
               gpu::get_texture_format_info(gpu::Format::bc6h_ufloat).block_extent.y == 4 &&
               gpu::get_texture_format_info(gpu::Format::bc6h_ufloat).bytes_per_block == 16);
 static_assert(gpu::get_texture_format_info(gpu::Format::bc6h_sfloat).bytes_per_block == 16);
+static_assert(gpu::get_texture_format_info(gpu::Format::d24_unorm).depth);
+static_assert(!gpu::get_texture_format_info(gpu::Format::d24_unorm).stencil);
 static_assert(gpu::get_texture_format_info(gpu::Format::d24_unorm_s8_uint).depth);
 static_assert(gpu::get_texture_format_info(gpu::Format::d24_unorm_s8_uint).stencil);
 static_assert(gpu::get_texture_format_info(gpu::Format::undefined).bytes_per_block == 0);
@@ -313,7 +316,8 @@ static_assert(sizeof(gpu::TextureFormatInfo) == 16 &&
               offsetof(gpu::TextureFormatInfo, bytes_per_block) == 8 &&
               offsetof(gpu::TextureFormatInfo, stencil) == 13);
 static_assert(sizeof(gpu::SwapchainFrame) == 16 && offsetof(gpu::SwapchainFrame, extent) == 8);
-static_assert(sizeof(gpu::TextureDesc) == 32 && offsetof(gpu::TextureDesc, extent) == 4 && offsetof(gpu::TextureDesc, usage) == 28);
+static_assert(sizeof(gpu::TextureDesc) == 36 && offsetof(gpu::TextureDesc, extent) == 4 &&
+              offsetof(gpu::TextureDesc, usage) == 28 && offsetof(gpu::TextureDesc, sample_count) == 32);
 static_assert(sizeof(gpu::TextureCopyDesc) == 56 && offsetof(gpu::TextureCopyDesc, offset) == 12 &&
               offsetof(gpu::TextureCopyDesc, extent) == 24);
 static_assert(sizeof(gpu::Viewport) == 24 && alignof(gpu::Viewport) == 4 &&
