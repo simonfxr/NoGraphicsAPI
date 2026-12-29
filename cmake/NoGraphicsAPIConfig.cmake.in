@@ -1,11 +1,14 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-if(NOT APPLE)
+set(NOGRAPHICSAPI_BACKEND @NOGRAPHICSAPI_BACKEND@)
+if(NOGRAPHICSAPI_BACKEND STREQUAL "vulkan")
     find_dependency(Vulkan 1.4.357)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/NoGraphicsAPITargets.cmake")
-include("${CMAKE_CURRENT_LIST_DIR}/NoGraphicsAPIShaders.cmake")
+if(NOT NOGRAPHICSAPI_BACKEND STREQUAL "d3d12")
+    include("${CMAKE_CURRENT_LIST_DIR}/NoGraphicsAPIShaders.cmake")
+endif()
 
 check_required_components(NoGraphicsAPI)

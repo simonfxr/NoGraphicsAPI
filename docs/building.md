@@ -3,7 +3,8 @@
 See the README for [Windows](../README.md#windows-installation-and-quick-start),
 [Linux](../README.md#linux-installation-and-quick-start),
 [macOS](../README.md#macos-installation-and-quick-start), and [hardware requirements](../README.md#hardware-requirements).
-CMake selects native Metal 4 on Apple platforms and Vulkan elsewhere. Apple devices require OS 26+ and Apple GPU family 7 or newer.
+CMake selects native Metal 4 on Apple platforms and Vulkan elsewhere. On Windows, `-DNOGRAPHICSAPI_BACKEND=d3d12` selects
+[D3D12](d3d12-support.md) instead and needs no Vulkan SDK. Apple devices require OS 26+ and Apple GPU family 7 or newer.
 
 | Target | Toolchain |
 | --- | --- |
@@ -31,6 +32,7 @@ Debug Vulkan builds enable validation when installed. Metal validation is opt-in
 `MTL_DEBUG_LAYER=1`; see [Metal validation](metal-validation.md) for supported instrumentation and known driver issues.
 Apple example/test shader builds require stock Slang 2026.18.2+ and Xcode's Metal compiler. Vulkan shader builds require
 Python 3.9+, Slang 2026.14.1+, and SPIRV-Tools 2026.3+. Shader tools are not required for a library-only build.
+D3D12 tests require `dxc` with Shader Model 6.8. The examples and the shader build helper do not support D3D12.
 The public [shader build helper](slang.md#build-and-stage-artifacts) is available through both source and installed packages.
 
 For iOS, disable desktop examples and tests and select the device SDK:

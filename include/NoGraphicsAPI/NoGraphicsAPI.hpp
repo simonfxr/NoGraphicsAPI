@@ -437,6 +437,14 @@ constexpr Access operator|(Access lhs, Access rhs) noexcept
     return static_cast<Access>(static_cast<uint64>(lhs) | static_cast<uint64>(rhs));
 }
 
+// Chosen when the library is built. It decides which shader code to supply.
+enum class Backend : uint8
+{
+    vulkan,
+    metal,
+    d3d12,
+};
+
 struct DeviceCaps
 {
     const char* device_name = nullptr;
@@ -463,7 +471,8 @@ struct DeviceCaps
     bool storage_root16 = false; // GPU roots can contain 16-bit floating-point and integer members.
     bool exact_fma32 = false; // OpFmaKHR with 32-bit operands.
     bool fragment_queries = false;
-    bool descriptor_buffer_fallback = false; // Vulkan is using the optional descriptor-buffer fallback. Always false on Metal.
+    bool descriptor_buffer_fallback = false; // Vulkan is using the optional descriptor-buffer fallback. Always false on Metal and D3D12.
+    Backend backend = Backend::vulkan;
 };
 
 enum class ColorSpace : uint32 { srgb, extended_srgb_linear };
@@ -491,7 +500,7 @@ struct LinuxWindow
 };
 #endif
 
-// Vulkan windowed device lifecycle, swapchain format/extent changes, acquire, and presentation stay on the window's event thread.
+// Vulkan and D3D12 windowed device lifecycle, swapchain format/extent changes, acquire, and presentation stay on the window's event thread.
 // Metal calls may use a render thread; synchronize CAMetalLayer access with native UI/layer changes.
 // The window/layer must outlive the device. Other calls follow the object-level threading contract below.
 struct DeviceDesc
@@ -499,16 +508,16 @@ struct DeviceDesc
     void* window = nullptr; // HWND, LinuxWindow*, or CAMetalLayer*. Null creates a headless device.
     Format swapchain_format = Format::undefined;
     ColorSpace swapchain_color_space = ColorSpace::srgb;
-    bool vsync = true; // Vulkan FIFO when on, mailbox on Wayland or immediate elsewhere when off. iOS requires on.
-    uint32 desired_swapchain_image_count = 2; // Vulkan: 1..8 presentation contexts. Metal clamps to 2..3 drawables.
+    bool vsync = true; // FIFO when on, mailbox on Wayland or immediate elsewhere when off. iOS requires on.
+    uint32 desired_swapchain_image_count = 2; // Vulkan: 1..8 presentation contexts. Metal clamps to 2..3 drawables, D3D12: 1..8, at least 2 are used.
     bool steam_overlay_compatibility = false; // macOS only: allow drawable texture views and use classic Metal presentation.
     // Counts are capped to each family's capacity. A nonzero request requires that kind of queue to be available.
     uint32 desired_queue_count = 1; // General graphics + compute queues; must be nonzero.
     uint32 desired_compute_queue_count = 0;
     uint32 desired_copy_queue_count = 0;
     uint32 timestamp_query_count = 256; // Per command buffer; zero disables timestamps.
-    bool allow_descriptor_buffer_fallback = false; // Legacy Vulkan GPUs/drivers without native heaps. Requires fallback shaders. Ignored on Metal.
-    // Vulkan: request one device by enumeration index or first case-sensitive name substring, before capability checks.
+    bool allow_descriptor_buffer_fallback = false; // Legacy Vulkan GPUs/drivers without native heaps. Requires fallback shaders. Ignored on Metal and D3D12.
+    // Vulkan and D3D12: request one device by enumeration index or first case-sensitive name substring, before capability checks.
     uint32 device_index = ~0u;
     Span<const char> device_name{};
 };
@@ -608,7 +617,7 @@ struct RasterizationState
     float depth_bias_slope = 0.0f;
     uint32 sample_count = 1; // Match the attachments, excluding resolve views.
     bool depth_clamp = false;
-    bool wireframe = false; // Rasterize triangle edges, one pixel wide (Vulkan).
+    bool wireframe = false; // Rasterize triangle edges, one pixel wide (Vulkan and D3D12).
 };
 
 struct Viewport
@@ -652,11 +661,11 @@ struct DepthStencilState
 
 struct ShaderStage
 {
-    // Precompiled .shader package on Vulkan (4-byte aligned), metallib on Metal. Empty omits an optional stage.
+    // Precompiled .shader package on Vulkan (4-byte aligned), metallib on Metal, DXIL container on D3D12. Empty omits an optional stage.
     // Raw SPIR-V remains supported on native descriptor-heap devices.
     ByteSpan code = {};
     const char* entry_point = "main";
-    // Metal compute/task/mesh dimensions must match the compiled numthreads. Vulkan uses the SPIR-V metadata.
+    // Metal compute/task/mesh dimensions must match the compiled numthreads. Vulkan and D3D12 use the shader's metadata.
     uint32x3 threadgroup_size = {.x = 1, .y = 1, .z = 1};
 };
 
@@ -775,6 +784,7 @@ void submit_and_present(Device* device, const SubmitDesc& desc) noexcept;
 
 // Every non-null returned pointer is 16-byte aligned. The GPU base also satisfies DeviceCaps::root_alignment.
 // Metal and Vulkan without device-address commands support at most 64 live GPU heaps per device.
+// D3D12 supports 1023 of at most 4 GiB each. There the GPU cannot write cpu_visible heaps, and writes readback heaps only with copies.
 [[nodiscard]] GpuHeap create_gpu_heap(Device* device, uint64 byte_count, MemoryType memory = MemoryType::cpu_visible) noexcept;
 void destroy_gpu_heap(const GpuHeap& heap) noexcept;
 

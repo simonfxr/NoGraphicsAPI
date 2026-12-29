@@ -13,7 +13,7 @@ layouts, render passes, or framebuffers. Vulkan objects still exist where the dr
 but they do not shape the application-facing model.
 
 The Vulkan 1.4 backend supports headless devices and native presentation on Win32, Wayland and X11.
-Apple platforms use the Metal backend.
+Apple platforms use the Metal backend, and Windows can use [D3D12](d3d12-support.md) instead.
 
 ## Vulkan feature surface
 

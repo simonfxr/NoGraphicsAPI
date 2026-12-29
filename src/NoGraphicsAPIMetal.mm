@@ -715,6 +715,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
             .indirect_mesh_draw = [device->metal supportsFamily:MTLGPUFamilyApple9],
             .storage_push_constant16 = false,
             .storage_root16 = true,
+            .backend = Backend::metal,
         };
         if (desc.window)
         {

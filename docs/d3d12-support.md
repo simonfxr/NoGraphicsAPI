@@ -1,0 +1,120 @@
+# D3D12 implementation
+
+D3D12 implements the same GPU-pointer and descriptor-heap model as [Vulkan](vulkan-support.md) on Windows.
+Select it with `-DNOGRAPHICSAPI_BACKEND=d3d12`; it needs no Vulkan SDK. `DeviceCaps::backend` tells an application
+which shader code to supply. This page is also the reference for compilers that produce that code.
+
+**The backend has only run on WARP, Microsoft's software device.** See [what is untested](#validation-and-what-is-untested).
+
+## Requirements
+
+Building needs Windows SDK 10.0.26100 or newer. `create_device` checks the following and names whatever the GPU, driver or
+Windows version lacks. There is no fallback path.
+
+| Requirement | Use |
+| --- | --- |
+| Feature level 12_0, Shader Model 6.6, resource binding tier 3 | Shaders index the descriptor heaps directly. |
+| `ID3D12Device12`, enhanced barriers, relaxed format casting | Barriers without resources, texture layouts, `mutable_format` and `srgb_views`. |
+| Resource heap tier 2 | One texture heap holds every kind of texture. |
+| Unrestricted copy pitch | Tightly packed texture copies. |
+| Inverted viewport height | Clip space with Y down, as on Vulkan. |
+| Independent front and back stencil references | `StencilFaceState::reference`. |
+
+Shaders that read a draw's base vertex or instance also need Shader Model 6.8.
+
+## GPU addresses
+
+D3D12 shaders cannot dereference GPU virtual addresses. Each GPU heap is one buffer, and an address is its number and a byte offset:
+
+| Bits | Contents |
+| --- | --- |
+| 63..32 | Buffer number, 1..1023 |
+| 31..0 | Byte offset in that buffer |
+
+Null is zero. Adding a byte offset on the CPU works as on the other backends. In a root or any other structure an address occupies two
+32-bit words, the offset first. The backend maps the number back to its buffer for copies, index buffers and indirect arguments.
+
+At most 1023 GPU heaps may be live per device, each at most 4 GiB. `cpu_visible` heaps are upload heaps: the GPU only reads them, so they
+cannot be a copy destination. The GPU writes `readback` heaps only with copies.
+
+## Descriptor heaps
+
+Every resource descriptor heap starts with views of all GPU heaps. The backend keeps them current when heaps are created or destroyed.
+
+| Slot | Contents |
+| --- | --- |
+| `2 * n` | Raw buffer SRV of buffer `n` |
+| `2 * n + 1` | Raw buffer UAV of buffer `n`, null unless the heap is `gpu_only` |
+| `2048 + i` | Texture slot `i`, sampled or storage |
+
+Sampler slot `i` is slot `i` of the sampler heap, which holds at most 2048. Views of buffer number zero and of destroyed heaps are null:
+reads return zero and writes are dropped. A command buffer that binds no descriptor heaps still has the buffer views.
+
+## Root ABI
+
+One root signature serves all pipelines. It permits direct indexing of both descriptor heaps and has one parameter: two 32-bit constants at
+`b0, space0`, the address of the root, offset first. They are zero for a null root. The backend copies no root contents.
+
+Read the root through the SRV of its buffer. Roots and pointed-to data have C layout: scalars, vectors and row-major matrices align to their
+4-byte components, addresses to 8 bytes. For any other pointer use the UAV if the stage writes through it, else the SRV. Indices from a root
+or from memory are nonuniform:
+
+```hlsl
+struct Push { uint2 root; };
+ConstantBuffer<Push> push : register(b0);
+
+ByteAddressBuffer read(uint2 address) { return ResourceDescriptorHeap[NonUniformResourceIndex(address.y * 2)]; }
+
+struct Root { uint2 vertices; uint texture_index; uint sampler_index; };
+Root root = read(push.root).Load<Root>(push.root.x);
+float3 position = asfloat(read(root.vertices).Load3(root.vertices.x + 12 * vertex));
+Texture2D<float4> texture = ResourceDescriptorHeap[NonUniformResourceIndex(2048 + root.texture_index)];
+```
+
+## Shader code
+
+`ShaderStage::code` is a DXIL container with one entry point; `entry_point` and `threadgroup_size` are ignored. The shared Slang helper and
+`<NoGraphicsAPI/shader.slang>` do not target this ABI. The container needs either the validator's signature or the documented bypass hash.
+
+- D3D12 links stages by register, so the vertex output and fragment input signatures must assign the same ones. Compilers that agree on a fixed
+  assignment can build stages separately: put `SV_Position` in register 0 and location `n` in register `n + 1`, with semantic `V` and index `n`.
+  Do not pair such a stage with one from a compiler that packs registers.
+- Clip space has Y down and depth from 0 to 1, as on Vulkan. The backend flips the viewport. Shaders do not.
+- `SV_VertexID` and `SV_InstanceID` exclude the draw's base. Add `SV_StartVertexLocation` and `SV_StartInstanceLocation` for the values that
+  Vulkan's `VertexIndex` and `InstanceIndex` have.
+- `SV_Position.w` in a fragment shader is `w`. Vulkan's `FragCoord.w` is `1 / w`.
+
+## Synchronization
+
+Barriers become one global enhanced barrier. D3D12 scopes cover only the stages they name, so the backend adds the logically earlier and later
+ones: any raster stage means whole draws, and indirect arguments precede draws and dispatches. Global barriers cannot name depth-stencil
+accesses; a barrier with one uses the common access, which is broader.
+
+Textures keep a layout that allows sampling, storage access and copies, and change it only around render passes. An attachment is therefore not
+readable as a texture inside its own pass, not even read-only depth. Suspended passes keep their attachment layouts.
+
+## Pipelines and commands
+
+D3D12 bakes depth and stencil state into pipelines. Each `PSO` keeps a variant per state; the first draw with a new state compiles one, which
+can stall recording. Lookup does not lock. Constant depth bias rounds to an integer. Inverted depth ranges need an optional feature and are
+asserted.
+
+Indirect draws use one `ExecuteIndirect` if they are contiguous. Another stride records one per draw.
+A resolve covers whole attachments, which must match the render area.
+
+## Queues, formats and presentation
+
+The device has one general queue. Requests for compute-only or copy-only queues and mesh pipelines fail with a message;
+`DeviceCaps::indirect_mesh_draw` is false. D3D12 has 24-bit depth only together with stencil: `d24_unorm` leaves that plane unused, and
+`sampled_depth` is `d32_float`. sRGB R8 and RG8, `r5g5b5a1_unorm`, `bgra8_uint`, `s8_uint`, ETC2 and ASTC formats are unsupported.
+
+Presentation uses a flip-model swapchain with a frame latency waitable object. `immediate` needs tearing support, `adaptive` is unavailable,
+and `set_present_interval()` returns false. `rgba16_float` requires `ColorSpace::extended_srgb_linear`.
+
+## Validation and what is untested
+
+Set `NGA_D3D12_DEBUG=1` for the debug layer or `2` to add GPU-based validation, which needs the Windows *Graphics Tools* feature. Messages go
+to the error callback, or to stderr without one. CTest runs `test_d3d12` both ways. It needs `dxc`, found on `PATH` or given as `NOGRAPHICSAPI_DXC`.
+
+WARP does not reorder work and passes the tests even without global barriers. Missing or too narrow barriers, performance and drivers remain
+untested until the backend runs on a GPU. So do GPU heaps over 2 GiB and all of presentation, because the tests had no desktop.

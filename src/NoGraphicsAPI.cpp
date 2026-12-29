@@ -2540,6 +2540,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
         .exact_fma32 = selected.exact_fma32,
         .fragment_queries = selected.fragment_queries,
         .descriptor_buffer_fallback = !selected.descriptor_heap,
+        .backend = Backend::vulkan,
     };
     if (presentation)
     {

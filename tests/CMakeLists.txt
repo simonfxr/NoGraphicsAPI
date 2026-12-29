@@ -1,5 +1,46 @@
 find_package(Threads REQUIRED)
 
+if(NOGRAPHICSAPI_BACKEND STREQUAL "d3d12")
+    # The remaining tests need SPIR-V or metallibs.
+    foreach(source IN ITEMS shader_types_test math_test math_win32_include_test ../utility/tests/allocator_test buffer_address_map_test
+            texture_upload_tiles_test api_test command_context_test timeline_retirement_test placed_texture_test multithreading_test texture_copy_test
+            texture_alias_test texture_views_test)
+        string(REGEX REPLACE ".*/|_test$" "" name ${source})
+        add_executable(test_${name} ${source}.cpp)
+        NoGraphicsAPI_disable_exceptions(test_${name})
+        target_link_libraries(test_${name} PRIVATE NoGraphicsAPIUtility::utility Threads::Threads)
+        add_test(NAME test_${name} COMMAND test_${name})
+        set_tests_properties(test_${name} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+            FAIL_REGULAR_EXPRESSION "NoGraphicsAPI validation:" ENVIRONMENT "NGA_D3D12_DEBUG=1")
+    endforeach()
+
+    find_program(NOGRAPHICSAPI_DXC NAMES dxc REQUIRED)
+    add_executable(test_d3d12 d3d12_test.cpp d3d12_shared.h)
+    NoGraphicsAPI_disable_exceptions(test_d3d12)
+    target_link_libraries(test_d3d12 PRIVATE NoGraphicsAPI::NoGraphicsAPI NoGraphicsAPIUtility::types)
+    target_compile_definitions(test_d3d12 PRIVATE NOGRAPHICSAPI_D3D12_SHADERS="${CMAKE_CURRENT_BINARY_DIR}/shaders")
+    # vertex_base reads the draw's base vertex and instance, which needs Shader Model 6.8.
+    foreach(shader IN ITEMS cs_6_6:chain cs_6_6:arguments cs_6_6:storage cs_6_6:load3d cs_6_6:load_stencil vs_6_6:vertex vs_6_8:vertex_base vs_6_6:screen
+            ps_6_6:tint ps_6_6:face ps_6_6:sampled ps_6_6:white)
+        string(REPLACE ":" ";" shader ${shader})
+        list(GET shader 0 profile)
+        list(GET shader 1 entry)
+        set(output ${CMAKE_CURRENT_BINARY_DIR}/shaders/${entry}.dxil)
+        add_custom_command(OUTPUT ${output}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/shaders
+            COMMAND ${NOGRAPHICSAPI_DXC} -nologo -T ${profile} -E ${entry} ${CMAKE_CURRENT_SOURCE_DIR}/d3d12.hlsl -Fo ${output}
+            DEPENDS d3d12.hlsl d3d12_shared.h
+            VERBATIM)
+        target_sources(test_d3d12 PRIVATE ${output})
+    endforeach()
+    add_test(NAME test_d3d12 COMMAND test_d3d12)
+    add_test(NAME test_d3d12_gpu_validation COMMAND test_d3d12)
+    set_tests_properties(test_d3d12 test_d3d12_gpu_validation PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+    set_tests_properties(test_d3d12 PROPERTIES ENVIRONMENT "NGA_D3D12_DEBUG=1")
+    set_tests_properties(test_d3d12_gpu_validation PROPERTIES ENVIRONMENT "NGA_D3D12_DEBUG=2")
+    return()
+endif()
+
 if(TARGET NoGraphicsAPI_linux_window)
     add_executable(test_presentation presentation_linux_test.cpp)
     NoGraphicsAPI_disable_exceptions(test_presentation)
