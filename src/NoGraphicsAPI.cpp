@@ -71,6 +71,7 @@ void report_vk_failure(VkResult result, const char* operation, bool fatal, uint6
     const char* reason = "graphics driver error";
     switch (result)
     {
+    case VK_TIMEOUT: reason = "VK_TIMEOUT (operation timed out)"; break;
     case VK_ERROR_INITIALIZATION_FAILED: reason = "VK_ERROR_INITIALIZATION_FAILED (graphics initialization failed)"; break;
     case VK_ERROR_OUT_OF_HOST_MEMORY: reason = "VK_ERROR_OUT_OF_HOST_MEMORY (not enough system memory)"; break;
     case VK_ERROR_OUT_OF_DEVICE_MEMORY: reason = "VK_ERROR_OUT_OF_DEVICE_MEMORY (not enough GPU memory or CPU-visible GPU memory)"; break;
@@ -127,11 +128,8 @@ void require_vk(VkResult result, const char* operation, uint64 byte_count = 0) n
         abort_vk_failure(result, operation, byte_count);
 }
 
-void assert_vk(VkResult result) noexcept
-{
-    assert(result == VK_SUCCESS && "unexpected Vulkan failure");
-    (void)result;
-}
+// Driver failures are not programmer assertions. A failed submit can strand every subsequent timeline wait, including in release.
+#define assert_vk(call) require_vk((call), #call)
 
 void require_error(Error error, const char* operation) noexcept
 {
@@ -928,7 +926,7 @@ struct Device
     [[nodiscard]] Error create_present_context(detail::PresentContext& context) noexcept;
     void destroy_present_context(detail::PresentContext& context) noexcept;
     void finish_present_context(detail::PresentContext& context) noexcept;
-    bool wait_present_context(detail::PresentContext& context, uint64 timeout_ns = ~uint64{0}) noexcept;
+    [[nodiscard]] bool wait_present_context(detail::PresentContext& context, uint64 timeout_ns) noexcept;
     void poll_present_contexts() noexcept;
     void queue_retired_swapchain(detail::RetiredSwapchain& retired) noexcept;
     void drain_contexts() noexcept;
@@ -1327,7 +1325,7 @@ bool Device::wait_present_context(detail::PresentContext& context, uint64 timeou
     const VkResult result = vkWaitForFences(device, 1, &context.presented, VK_TRUE, timeout_ns);
     if (result == VK_TIMEOUT)
         return false;
-    assert_vk(result);
+    require_vk(result, "vkWaitForFences (present)");
     context.present_pending = false;
     finish_present_context(context);
     return true;
@@ -1343,7 +1341,7 @@ void Device::poll_present_contexts() noexcept
         const VkResult result = vkGetFenceStatus(device, context.presented);
         if (result == VK_NOT_READY)
             continue;
-        assert_vk(result);
+        require_vk(result, "vkGetFenceStatus (present)");
         context.present_pending = false;
         finish_present_context(context);
     }
@@ -1367,7 +1365,9 @@ void Device::drain_contexts() noexcept
     wait_presentation_retirement(presentation_retirement_value);
     for (uint32 index = 0; index < present_context_count; ++index)
     {
-        wait_present_context(present_contexts[index]);
+        // Even device idle is not permission to free a pending present fence or its swapchain.
+        if (!wait_present_context(present_contexts[index], 5'000'000'000))
+            abort_vk_failure(VK_TIMEOUT, "vkWaitForFences (drain presents)");
     }
     for (const detail::RetiredSwapchain& retired : retired_swapchains)
     {
@@ -2747,8 +2747,8 @@ void retire_swapchain_handle(Swapchain& swapchain) noexcept
     for (uint32 index = 0; index < device->present_context_count; ++index)
     {
         detail::PresentContext& context = device->present_contexts[index];
-        if (context.present_pending && context.swapchain == retired.handle)
-            device->wait_present_context(context);
+        if (context.present_pending && context.swapchain == retired.handle && !device->wait_present_context(context, 5'000'000'000))
+            abort_vk_failure(VK_TIMEOUT, "vkWaitForFences (retire swapchain)");
     }
     device->queue_retired_swapchain(retired);
 }
