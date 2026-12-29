@@ -2236,6 +2236,28 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     if (error != Error::none)
         return fail_device_creation(state, error);
 
+    // An explicit choice must fail rather than fall back to another compatible GPU.
+    if (desc.device_index != ~0u || desc.device_name.size)
+    {
+        uint32 requested = desc.device_index;
+        for (uint32 i = 0; i < physical_device_count && requested == ~0u; ++i)
+        {
+            VkPhysicalDeviceProperties properties{};
+            vkGetPhysicalDeviceProperties(physical_devices[i], &properties);
+            const size_t length = strlen(properties.deviceName);
+            for (size_t j = 0; j < length && desc.device_name.size <= length - j; ++j)
+                if (!memcmp(properties.deviceName + j, desc.device_name.data, desc.device_name.size))
+                {
+                    requested = i;
+                    break;
+                }
+        }
+        if (requested >= physical_device_count)
+            return fail_device_creation(state, Error::unsupported, "Requested Vulkan GPU not found.");
+        physical_devices[0] = physical_devices[requested];
+        physical_device_count = 1;
+    }
+
     Candidate selected{};
     bool has_selected = false;
     char candidate_diagnostics[2048] = "No compatible GPU found.";

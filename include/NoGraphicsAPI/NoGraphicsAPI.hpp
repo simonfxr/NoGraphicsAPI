@@ -508,6 +508,9 @@ struct DeviceDesc
     uint32 desired_copy_queue_count = 0;
     uint32 timestamp_query_count = 256; // Per command buffer; zero disables timestamps.
     bool allow_descriptor_buffer_fallback = false; // Legacy Vulkan GPUs/drivers without native heaps. Requires fallback shaders. Ignored on Metal.
+    // Vulkan: request one device by enumeration index or first case-sensitive name substring, before capability checks.
+    uint32 device_index = ~0u;
+    Span<const char> device_name{};
 };
 
 struct DeviceInit
