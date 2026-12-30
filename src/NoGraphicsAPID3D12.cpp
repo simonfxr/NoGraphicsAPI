@@ -45,7 +45,6 @@ constexpr uint32 buffer_descriptor_count = 2 * max_gpu_heaps;
 constexpr uint32 max_color_attachments = 8;
 constexpr uint32 max_swapchain_images = 8;
 constexpr uint32 format_count = static_cast<uint32>(Format::undefined);
-constexpr uint64 max_gpu_heap_size = uint64(1) << 32;
 
 } // namespace
 
@@ -71,6 +70,7 @@ struct Device
     ID3D12CommandSignature* draw_indexed_signature = nullptr;
     ID3D12CommandSignature* dispatch_signature = nullptr;
     D3D12_HEAP_PROPERTIES heap_properties[3]{}; // By MemoryType.
+    uint64 max_gpu_heap_size = 0;
     uint32 resource_stride = 0;
     uint32 sampler_stride = 0;
     uint32 render_target_stride = 0;
@@ -807,6 +807,9 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
             continue;
         }
         found = true;
+        // Views and heaps of about 4 GiB break: a raw UAV of 4 GiB reads zeros, a raw SRV less than 32 bytes shorter removes the device, and so do
+        // heaps of 4 GiB in system memory or 64 KiB less in video memory. WARP fails when a shader writes through a UAV of 2 GiB.
+        device->max_gpu_heap_size = (uint64{adapter_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE ? 2u : 4u} << 30) - (1 << 20);
         ID3D12Device12* candidate = nullptr;
         const HRESULT result = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&candidate));
         adapter->Release();
@@ -1189,9 +1192,9 @@ void submit_and_present(Device* device, const SubmitDesc& desc) noexcept
 GpuHeap create_gpu_heap(Device* device, uint64 byte_count, MemoryType memory) noexcept
 {
     assert(device);
-    if (byte_count > max_gpu_heap_size)
+    if (byte_count > device->max_gpu_heap_size)
     {
-        if (error_callback) error_callback("A D3D12 GPU heap holds at most 4 GiB.", false);
+        if (error_callback) error_callback("The GPU heap is too large. D3D12 allows 4095 MiB, on software devices 2047 MiB.", false);
         return {};
     }
     // Raw views address whole words.

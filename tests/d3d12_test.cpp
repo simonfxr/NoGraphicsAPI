@@ -330,6 +330,39 @@ int main(int argc, char** argv)
         check(correct, "writes to CPU-visible and readback memory");
     }
 
+    // Both ends of the largest heap. Views and heaps only 1 MiB larger fail, on WARP already at 2 GiB.
+    const uint64 largest = (uint64{strcmp(name, "Microsoft Basic Render Driver") ? 4u : 2u} << 30) - (1 << 20);
+    for (MemoryType memory : {MemoryType::cpu_visible, MemoryType::gpu_only, MemoryType::readback})
+    {
+        const GpuHeap heap = create_gpu_heap(device, largest, memory);
+        if (!check(heap.owner != nullptr, "largest heap")) continue;
+        uint32 values[16];
+        for (uint32 i = 0; i < 16; ++i) values[i] = 3000 * static_cast<uint32>(memory) + i;
+        commands = begin(test);
+        const void* table[]{upload(test, values, 16), heap.range.gpu, heap.range.gpu + largest - 64};
+        const uint32 zeros[16]{};
+        copy_memory(commands, {upload(test, zeros, 16), 64}, {heap.range.gpu, 64});
+        copy_memory(commands, {upload(test, zeros, 16), 64}, {heap.range.gpu + largest - 64, 64});
+        barrier(commands, Stage::transfer, Access::transfer_write, Stage::compute, Access::shader_read | Access::shader_write);
+        bind_pso(commands, chain);
+        D3D12TestRoot root = make_root(upload(test, table, 3));
+        for (uint32 count = 1; count < 4; ++count)
+        {
+            // The first word, then the last ones, then everything: 1, 2 and 4 times the values.
+            root.output = count == 1 ? heap.range.gpu : count == 2 ? heap.range.gpu + largest - 64 : test.storage.range.gpu;
+            root.count = count;
+            dispatch(commands, upload(test, &root), {16, 1, 1});
+            barrier(commands, Stage::compute, Access::shader_write, Stage::compute | Stage::transfer, Access::shader_read | Access::transfer_read);
+        }
+        copy_memory(commands, {test.storage.range.gpu, 64}, {test.readback.range.gpu, 64});
+        copy_memory(commands, {heap.range.gpu + largest - 64, 64}, {test.readback.range.gpu + 64, 64});
+        finish(test, commands);
+        bool correct = true;
+        for (uint32 i = 0; i < 16; ++i) correct &= read[i] == 4 * values[i] && read[16 + i] == 2 * values[i];
+        check(correct, "both ends of the largest heap");
+        destroy_gpu_heap(heap);
+    }
+
     { // Compute writes vertices' draw arguments; draws with a 32-byte stride, indexed, contiguous and dispatched.
         const float corners[]{-1, -1, 0, -1, -1, 0, 1, 1, 0, 1, 1, 0};
         const uint32 indices[]{0, 1, 2, 3, 4, 5};
@@ -1042,7 +1075,9 @@ int main(int argc, char** argv)
     check_failure(!create_compute_pso(device, {.code = {code, sizeof(code)}}), "damaged container");
     check_failure(!create_graphics_pso(device, {.fragment = tint, .color_targets = {color}}), "missing vertex shader");
     check_failure(!create_mesh_pso(device, {.mesh = vertex}), "mesh pipeline");
-    check_failure(!create_gpu_heap(device, (uint64{1} << 32) + 1).owner, "heap over 4 GiB");
+    for (MemoryType memory : {MemoryType::cpu_visible, MemoryType::gpu_only, MemoryType::readback})
+        for (uint64 excess : {uint64{1}, uint64{1} << 20, uint64{1} << 30})
+            check_failure(!create_gpu_heap(device, largest + excess, memory).owner, "heap over the limit");
     check_failure(!create_sampler_descriptor_heap(device, 5000), "sampler heap capacity");
     check_failure(!get_texture_size_align(device, {.extent = {64, 64, 1}, .format = Format::bc7_unorm, .usage = TextureUsage::color_attachment}).size,
         "compressed attachment");

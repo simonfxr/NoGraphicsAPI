@@ -34,7 +34,8 @@ D3D12 shaders cannot dereference GPU virtual addresses. Each GPU heap is one buf
 Null is zero. Adding a byte offset on the CPU works as on the other backends. In a root or any other structure an address occupies two
 32-bit words, the offset first. The backend maps the number back to its buffer for copies, index buffers and indirect arguments.
 
-At most 1023 GPU heaps may be live per device, each at most 4 GiB. Shaders and copies can read and write heaps of every memory type:
+At most 1023 GPU heaps may be live per device, each at most 4095 MiB, or 2047 MiB on WARP: views and heaps
+of 4 GiB, or 2 GiB on WARP, read zeros or remove the device. Shaders and copies can read and write heaps of every memory type:
 `cpu_visible` and `readback` heaps are the custom equivalents of D3D12 upload and readback heaps, which do not allow that.
 
 ## Descriptor heaps
@@ -119,4 +120,4 @@ given as `NOGRAPHICSAPI_DXC`.
 
 The tests pass on a Radeon RX 6500 XT (driver 32.0.21045) and on WARP. Applications have run on the Radeon with correct pictures and in a
 window with the `fifo`, `mailbox` and `immediate` modes. WARP does not reorder work and passes the tests even without global barriers, so
-missing or too narrow ones can go unnoticed there. Other vendors' drivers and GPU heaps over 2 GiB are untested.
+missing or too narrow ones can go unnoticed there. Other vendors' drivers are untested.
