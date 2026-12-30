@@ -1,4 +1,4 @@
-// Checks bytes and pixels, and fails on any message of the debug layer. Pass another shader directory as the only argument.
+// Checks bytes and pixels, and fails on any message of the debug layer. Arguments: another shader directory, then part of a device name.
 #include "d3d12_shared.h"
 #include "shader_code.h"
 #include <string.h>
@@ -188,7 +188,8 @@ int main(int argc, char** argv)
     check_failure(create_device({.device_index = 1000}).error == Error::unsupported, "device index out of range");
     check_failure(create_device({.device_name = {"no such adapter", 15}}).error == Error::unsupported, "unknown device name");
     check_failure(create_device({.desired_compute_queue_count = 1}).error == Error::unsupported, "compute queue");
-    const DeviceInit initialized = create_device();
+    const char* requested = argc > 2 ? argv[2] : "";
+    const DeviceInit initialized = create_device({.device_name = {requested, strlen(requested)}});
     if (initialized.error == Error::unsupported) return 77;
     device = initialized.device;
     if (!check(device != nullptr, "default device")) return 1;
@@ -300,6 +301,33 @@ int main(int argc, char** argv)
         destroy_gpu_heap(first);
         first = create_gpu_heap(device, 512, MemoryType::gpu_only);
         check(first.range.gpu == address, "buffer number reuse");
+    }
+
+    { // Shaders and copies write CPU-visible and readback memory.
+        uint32 values[16];
+        for (uint32 i = 0; i < 16; ++i) values[i] = 77 * i + 5;
+        const uint32 zeros[16]{};
+        commands = begin(test);
+        uint32* source = upload(test, values, 16);
+        uint32* copied = upload(test, zeros, 16);
+        uint32* written = upload(test, zeros, 16);
+        const void* table[]{source, copied, written};
+        D3D12TestRoot root = make_root(upload(test, table, 3));
+        copy_memory(commands, {source, 64}, {copied, 64});
+        barrier(commands, Stage::transfer, Access::transfer_write, Stage::compute, Access::shader_read);
+        bind_pso(commands, chain);
+        root.output = written; // The source twice.
+        root.count = 2;
+        dispatch(commands, upload(test, &root), {16, 1, 1});
+        barrier(commands, Stage::compute, Access::shader_write, Stage::compute, Access::shader_read);
+        root.output = test.readback.range.gpu; // All three.
+        root.count = 3;
+        dispatch(commands, upload(test, &root), {16, 1, 1});
+        barrier(commands, Stage::compute, Access::shader_write, Stage::host, Access::host_read);
+        finish(test, commands);
+        bool correct = true;
+        for (uint32 i = 0; i < 16; ++i) correct &= read[i] == 4 * values[i];
+        check(correct, "writes to CPU-visible and readback memory");
     }
 
     { // Compute writes vertices' draw arguments; draws with a 32-byte stride, indexed, contiguous and dispatched.

@@ -34,8 +34,8 @@ D3D12 shaders cannot dereference GPU virtual addresses. Each GPU heap is one buf
 Null is zero. Adding a byte offset on the CPU works as on the other backends. In a root or any other structure an address occupies two
 32-bit words, the offset first. The backend maps the number back to its buffer for copies, index buffers and indirect arguments.
 
-At most 1023 GPU heaps may be live per device, each at most 4 GiB. `cpu_visible` heaps are upload heaps: the GPU only reads them, so they
-cannot be a copy destination. The GPU writes `readback` heaps only with copies.
+At most 1023 GPU heaps may be live per device, each at most 4 GiB. Shaders and copies can read and write heaps of every memory type:
+`cpu_visible` and `readback` heaps are the custom equivalents of D3D12 upload and readback heaps, which do not allow that.
 
 ## Descriptor heaps
 
@@ -44,7 +44,7 @@ Every resource descriptor heap starts with views of all GPU heaps. The backend k
 | Slot | Contents |
 | --- | --- |
 | `2 * n` | Raw buffer SRV of buffer `n` |
-| `2 * n + 1` | Raw buffer UAV of buffer `n`, null unless the heap is `gpu_only` |
+| `2 * n + 1` | Raw buffer UAV of buffer `n` |
 | `2048 + i` | Texture slot `i`, sampled or storage |
 
 Sampler slot `i` is slot `i` of the sampler heap, which holds at most 2048. Views of buffer number zero and of destroyed heaps are null:
@@ -114,8 +114,9 @@ and `set_present_interval()` returns false. `rgba16_float` requires `ColorSpace:
 ## Validation and what is untested
 
 Set `NGA_D3D12_DEBUG=1` for the debug layer or `2` to add GPU-based validation, which needs the Windows *Graphics Tools* feature. Messages go
-to the error callback, or to stderr without one. CTest runs `test_d3d12` both ways. It needs `dxc`, found on `PATH` or given as `NOGRAPHICSAPI_DXC`.
+to the error callback, or to stderr without one. CTest runs `test_d3d12` both ways, on the default GPU and on WARP. It needs `dxc`, found on `PATH` or
+given as `NOGRAPHICSAPI_DXC`.
 
-Applications have run on a Radeon RX 6500 XT (driver 32.0.21045) with correct pictures and in a window with the `fifo`, `mailbox` and
-`immediate` modes. The tests themselves have run only on WARP, which does not reorder work and passes them even without global barriers.
-So missing or too narrow barriers can go unnoticed. Other vendors' drivers and GPU heaps over 2 GiB are untested.
+The tests pass on a Radeon RX 6500 XT (driver 32.0.21045) and on WARP. Applications have run on the Radeon with correct pictures and in a
+window with the `fifo`, `mailbox` and `immediate` modes. WARP does not reorder work and passes the tests even without global barriers, so
+missing or too narrow ones can go unnoticed there. Other vendors' drivers and GPU heaps over 2 GiB are untested.

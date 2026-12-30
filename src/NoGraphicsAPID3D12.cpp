@@ -70,6 +70,7 @@ struct Device
     ID3D12CommandSignature* draw_signature = nullptr;
     ID3D12CommandSignature* draw_indexed_signature = nullptr;
     ID3D12CommandSignature* dispatch_signature = nullptr;
+    D3D12_HEAP_PROPERTIES heap_properties[3]{}; // By MemoryType.
     uint32 resource_stride = 0;
     uint32 sampler_stride = 0;
     uint32 render_target_stride = 0;
@@ -576,9 +577,8 @@ D3D12_CPU_DESCRIPTOR_HANDLE cpu_descriptor(ID3D12DescriptorHeap* heap, uint32 in
     return error_from_hr(device, device->device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(heap)), "CreateDescriptorHeap");
 }
 
-[[nodiscard]] Error create_buffer(Device* device, D3D12_HEAP_TYPE type, uint64 size, ID3D12Resource** buffer) noexcept
+[[nodiscard]] Error create_buffer(Device* device, MemoryType memory, uint64 size, ID3D12Resource** buffer) noexcept
 {
-    const D3D12_HEAP_PROPERTIES properties{.Type = type};
     const D3D12_RESOURCE_DESC1 desc{
         .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
         .Width = size,
@@ -587,15 +587,15 @@ D3D12_CPU_DESCRIPTOR_HANDLE cpu_descriptor(ID3D12DescriptorHeap* heap, uint32 in
         .MipLevels = 1,
         .SampleDesc = {.Count = 1},
         .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-        .Flags = type == D3D12_HEAP_TYPE_DEFAULT ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE,
+        .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
     };
-    return error_from_hr(device, device->device->CreateCommittedResource3(&properties, D3D12_HEAP_FLAG_CREATE_NOT_ZEROED, &desc,
-        D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, nullptr, 0, nullptr, IID_PPV_ARGS(buffer)),
-        type == D3D12_HEAP_TYPE_DEFAULT ? "CreateCommittedResource3 (GPU-only heap)" : "CreateCommittedResource3 (CPU-visible heap)", size);
+    return error_from_hr(device, device->device->CreateCommittedResource3(&device->heap_properties[static_cast<uint32>(memory)],
+        D3D12_HEAP_FLAG_CREATE_NOT_ZEROED, &desc, D3D12_BARRIER_LAYOUT_UNDEFINED, nullptr, nullptr, 0, nullptr, IID_PPV_ARGS(buffer)),
+        memory == MemoryType::gpu_only ? "CreateCommittedResource3 (GPU-only heap)" : "CreateCommittedResource3 (CPU-visible heap)", size);
 }
 
-// Views of a missing buffer or a missing UAV are null: reads return zero and writes are dropped. Call with heap_lock held.
-void write_buffer_descriptors(Device* device, uint32 number, uint64 size, bool writable) noexcept
+// Views of a missing buffer are null: reads return zero and writes are dropped. Call with heap_lock held.
+void write_buffer_descriptors(Device* device, uint32 number, uint64 size) noexcept
 {
     const D3D12_SHADER_RESOURCE_VIEW_DESC srv{
         .Format = DXGI_FORMAT_R32_TYPELESS,
@@ -611,7 +611,7 @@ void write_buffer_descriptors(Device* device, uint32 number, uint64 size, bool w
     ID3D12Resource* resource = device->buffers[number].resource;
     const D3D12_CPU_DESCRIPTOR_HANDLE source = cpu_descriptor(device->buffer_descriptors, 2 * number, device->resource_stride);
     device->device->CreateShaderResourceView(resource, &srv, source);
-    device->device->CreateUnorderedAccessView(writable ? resource : nullptr, nullptr, &uav,
+    device->device->CreateUnorderedAccessView(resource, nullptr, &uav,
         cpu_descriptor(device->buffer_descriptors, 2 * number + 1, device->resource_stride));
     for (TextureDescriptorHeap* heap = device->texture_heaps; heap; heap = heap->next)
         device->device->CopyDescriptorsSimple(2, cpu_descriptor(heap->gpu, 2 * number, device->resource_stride), source,
@@ -871,6 +871,11 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     error = error_from_hr(device, device->device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&device->idle_fence)), "CreateFence");
     if (error != Error::none) return fail_device_creation(device, error);
 
+    // Upload and readback heaps cannot have a UAV. The equivalent custom heaps can.
+    device->heap_properties[static_cast<uint32>(MemoryType::cpu_visible)] = device->device->GetCustomHeapProperties(0, D3D12_HEAP_TYPE_UPLOAD);
+    device->heap_properties[static_cast<uint32>(MemoryType::gpu_only)] = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    device->heap_properties[static_cast<uint32>(MemoryType::readback)] = device->device->GetCustomHeapProperties(0, D3D12_HEAP_TYPE_READBACK);
+
     const D3D12_ROOT_PARAMETER1 root_address{
         .ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
         .Constants = {.ShaderRegister = 0, .RegisterSpace = 0, .Num32BitValues = 2},
@@ -917,7 +922,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     device->render_target_stride = device->device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     error = create_descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, buffer_descriptor_count, false, &device->buffer_descriptors);
     if (error != Error::none) return fail_device_creation(device, error);
-    for (uint32 number = 0; number < max_gpu_heaps; ++number) write_buffer_descriptors(device, number, 0, false);
+    for (uint32 number = 0; number < max_gpu_heaps; ++number) write_buffer_descriptors(device, number, 0);
     device->default_textures = create_texture_descriptor_heap(device, 1);
     device->default_samplers = create_sampler_descriptor_heap(device, 1);
     if (!device->default_textures || !device->default_samplers) return fail_device_creation(device, Error::driver_error);
@@ -1181,7 +1186,6 @@ void submit_and_present(Device* device, const SubmitDesc& desc) noexcept
     ++swapchain.last_present_id;
 }
 
-// D3D12 allows the GPU to write only gpu_only heaps, and to write readback heaps only with copies.
 GpuHeap create_gpu_heap(Device* device, uint64 byte_count, MemoryType memory) noexcept
 {
     assert(device);
@@ -1193,8 +1197,7 @@ GpuHeap create_gpu_heap(Device* device, uint64 byte_count, MemoryType memory) no
     // Raw views address whole words.
     const uint64 size = (byte_count + 15) & ~uint64{15};
     ID3D12Resource* buffer = nullptr;
-    if (create_buffer(device, memory == MemoryType::gpu_only ? D3D12_HEAP_TYPE_DEFAULT
-                              : memory == MemoryType::readback ? D3D12_HEAP_TYPE_READBACK : D3D12_HEAP_TYPE_UPLOAD, size, &buffer) != Error::none) return {};
+    if (create_buffer(device, memory, size, &buffer) != Error::none) return {};
     void* cpu = nullptr;
     if (memory != MemoryType::gpu_only && error_from_hr(device, buffer->Map(0, nullptr, &cpu), "ID3D12Resource::Map", size) != Error::none)
     {
@@ -1207,7 +1210,7 @@ GpuHeap create_gpu_heap(Device* device, uint64 byte_count, MemoryType memory) no
     if (number < max_gpu_heaps)
     {
         device->buffers[number] = {.resource = buffer, .address = buffer->GetGPUVirtualAddress()};
-        write_buffer_descriptors(device, number, size, memory == MemoryType::gpu_only);
+        write_buffer_descriptors(device, number, size);
     }
     ReleaseSRWLockExclusive(&device->heap_lock);
     if (number == max_gpu_heaps)
@@ -1233,7 +1236,7 @@ void destroy_gpu_heap(const GpuHeap& heap) noexcept
     AcquireSRWLockExclusive(&device->heap_lock);
     ID3D12Resource* buffer = device->buffers[heap.owner->number].resource;
     device->buffers[heap.owner->number] = {};
-    write_buffer_descriptors(device, heap.owner->number, 0, false);
+    write_buffer_descriptors(device, heap.owner->number, 0);
     ReleaseSRWLockExclusive(&device->heap_lock);
     buffer->Release();
     delete heap.owner;
@@ -1828,7 +1831,7 @@ CommandBuffer* begin_commands(CommandPool* pool) noexcept
             const D3D12_QUERY_HEAP_DESC query_desc{.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = device->timestamp_query_count};
             error = error_from_hr(device, device->device->CreateQueryHeap(&query_desc, IID_PPV_ARGS(&commands->timestamp_heap)), "CreateQueryHeap");
             if (error == Error::none)
-                error = create_buffer(device, D3D12_HEAP_TYPE_READBACK, sizeof(uint64) * device->timestamp_query_count, &commands->timestamp_results);
+                error = create_buffer(device, MemoryType::readback, sizeof(uint64) * device->timestamp_query_count, &commands->timestamp_results);
             void* mapped = nullptr;
             if (error == Error::none) error = error_from_hr(device, commands->timestamp_results->Map(0, nullptr, &mapped), "ID3D12Resource::Map");
             commands->timestamps = static_cast<const uint64*>(mapped);
@@ -2046,7 +2049,7 @@ FragmentQueries* create_fragment_queries(Device* device, uint32 count) noexcept
     const D3D12_QUERY_HEAP_DESC desc{.Type = D3D12_QUERY_HEAP_TYPE_PIPELINE_STATISTICS, .Count = count};
     void* mapped = nullptr;
     if (error_from_hr(device, device->device->CreateQueryHeap(&desc, IID_PPV_ARGS(&queries->heap)), "CreateQueryHeap") != Error::none ||
-        create_buffer(device, D3D12_HEAP_TYPE_READBACK, sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS) * uint64(count), &queries->results) != Error::none ||
+        create_buffer(device, MemoryType::readback, sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS) * uint64(count), &queries->results) != Error::none ||
         error_from_hr(device, queries->results->Map(0, nullptr, &mapped), "ID3D12Resource::Map") != Error::none)
     {
         destroy_fragment_queries(queries);
