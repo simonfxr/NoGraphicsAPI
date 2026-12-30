@@ -230,6 +230,7 @@ int main(int argc, char** argv)
     test.readback = create_gpu_heap(device, upload_size, MemoryType::readback);
     test.storage = create_gpu_heap(device, upload_size, MemoryType::gpu_only);
     check(test.upload.range.cpu && test.readback.range.cpu && !test.storage.range.cpu, "mapped heaps");
+    const bool warp = !strcmp(name, "Microsoft Basic Render Driver");
     test.memory = create_texture_heap(device, 48 << 20);
     const uint32* read = reinterpret_cast<const uint32*>(test.readback.range.cpu);
 
@@ -296,11 +297,11 @@ int main(int argc, char** argv)
         finish(test, commands);
         bool correct = true;
         for (uint32 i = 0; i < 16; ++i) correct &= read[i] == 2 * values[i] + i;
-        check(correct, round ? "pointers into a reused buffer number" : "pointers through two buffers");
+        check(correct, round ? "pointers into a reused window" : "pointers through two buffers");
         const void* address = first.range.gpu;
         destroy_gpu_heap(first);
         first = create_gpu_heap(device, 512, MemoryType::gpu_only);
-        check(first.range.gpu == address, "buffer number reuse");
+        check(first.range.gpu == address, "address reuse");
     }
 
     { // Shaders and copies write CPU-visible and readback memory.
@@ -331,7 +332,7 @@ int main(int argc, char** argv)
     }
 
     // Both ends of the largest heap. Views and heaps only 1 MiB larger fail, on WARP already at 2 GiB.
-    const uint64 largest = (uint64{strcmp(name, "Microsoft Basic Render Driver") ? 4u : 2u} << 30) - (1 << 20);
+    const uint64 largest = (uint64{warp ? 2u : 4u} << 30) - (1 << 20);
     for (MemoryType memory : {MemoryType::cpu_visible, MemoryType::gpu_only, MemoryType::readback})
     {
         const GpuHeap heap = create_gpu_heap(device, largest, memory);
@@ -360,6 +361,97 @@ int main(int argc, char** argv)
         bool correct = true;
         for (uint32 i = 0; i < 16; ++i) correct &= read[i] == 4 * values[i] && read[16 + i] == 2 * values[i];
         check(correct, "both ends of the largest heap");
+        destroy_gpu_heap(heap);
+    }
+
+    if (!warp)
+    { // A heap in two windows. Shaders cannot reach the last MiB of the first one, commands can.
+        const GpuHeap heap = create_gpu_heap(device, uint64{5} << 30, MemoryType::gpu_only);
+        if (!check(heap.owner && !(reinterpret_cast<uintptr>(heap.range.gpu) & 0xffffffff), "heap over 4 GiB")) return 1;
+        byte* boundary = heap.range.gpu + (uint64{4} << 30);
+        byte* const places[]{heap.range.gpu, boundary - (1 << 20) - 64, boundary, heap.range.gpu + heap.range.size - 64};
+        uint32 values[32];
+        for (uint32 i = 0; i < 32; ++i) values[i] = 100 * i + 9;
+        commands = begin(test);
+        const uint32* source = upload(test, values, 32);
+        bind_pso(commands, chain);
+        for (byte* place : places)
+        {
+            // Shaders store the values there and add up all places.
+            const void* table[]{source};
+            D3D12TestRoot root = make_root(upload(test, table));
+            root.output = place;
+            root.count = 1;
+            dispatch(commands, upload(test, &root), {16, 1, 1});
+        }
+        barrier(commands, Stage::compute, Access::shader_write, Stage::compute, Access::shader_read);
+        D3D12TestRoot sum = make_root(upload(test, places, 4));
+        sum.output = test.readback.range.gpu;
+        sum.count = 4;
+        dispatch(commands, upload(test, &sum), {16, 1, 1});
+        barrier(commands, Stage::compute, Access::shader_write, Stage::transfer, Access::transfer_read | Access::transfer_write);
+        copy_memory(commands, {const_cast<uint32*>(source), 128}, {boundary - 64, 128}); // Across the boundary.
+        barrier(commands, Stage::transfer, Access::transfer_write, Stage::transfer, Access::transfer_read);
+        copy_memory(commands, {boundary - 64, 128}, {test.readback.range.gpu + 256, 128});
+        finish(test, commands);
+        bool correct = true;
+        for (uint32 i = 0; i < 16; ++i) correct &= read[i] == 4 * values[i];
+        check(correct, "shaders in both windows of a heap");
+        check(!memcmp(read + 64, values, 128), "copy across windows");
+
+        // Shaders see zeros in the last MiB and do not change it. Their address arithmetic carries into the second window.
+        PSO* walk = create_compute_pso(device, shader("walk"));
+        commands = begin(test);
+        source = upload(test, values, 32);
+        for (uint32 i = 1; i < 5; ++i) copy_memory(commands, {const_cast<uint32*>(source) + i, 4}, {heap.range.gpu + (uint64{i} << 30) + 16, 4});
+        barrier(commands, Stage::transfer, Access::transfer_write, Stage::compute, Access::shader_read | Access::shader_write);
+        bind_pso(commands, walk);
+        D3D12TestRoot steps = make_root(heap.range.gpu + (uint64{1} << 30) + 16);
+        steps.output = test.readback.range.gpu;
+        dispatch(commands, upload(test, &steps), {4, 1, 1});
+        bind_pso(commands, chain);
+        const void* const tail[]{boundary - 64};
+        D3D12TestRoot hidden = make_root(upload(test, tail));
+        hidden.output = test.readback.range.gpu + 256;
+        hidden.count = 1;
+        dispatch(commands, upload(test, &hidden), {16, 1, 1});
+        const void* const other[]{source + 16};
+        D3D12TestRoot dropped = make_root(upload(test, other));
+        dropped.output = boundary - 64;
+        dropped.count = 1;
+        dispatch(commands, upload(test, &dropped), {16, 1, 1});
+        barrier(commands, Stage::compute, Access::shader_write, Stage::transfer, Access::transfer_read);
+        copy_memory(commands, {boundary - 64, 64}, {test.readback.range.gpu + 512, 64});
+        finish(test, commands);
+        const uint32 zeros[16]{};
+        check(!memcmp(read, values + 1, 16), "address arithmetic across windows");
+        check(!memcmp(read + 64, zeros, 64) && !memcmp(read + 128, values, 64), "last MiB of a window");
+        destroy_pso(walk);
+
+        // Vertices, indices, indirect arguments, a root and a texture in the second window.
+        commands = begin(test);
+        const uint32 indices[]{0, 1, 2}, draw_arguments[]{3, 1, 0, 0, 0};
+        D3D12TestRoot root = make_root(boundary + 256);
+        copy_memory(commands, {upload(test, corner, 6), 24}, {boundary + 256, 24});
+        copy_memory(commands, {upload(test, &root), sizeof(root)}, {boundary + 512, sizeof(root)});
+        copy_memory(commands, {upload(test, indices, 3), 12}, {boundary + 1024, 12});
+        copy_memory(commands, {upload(test, draw_arguments, 5), 20}, {boundary + 2048, 20});
+        barrier(commands, Stage::transfer, Access::transfer_write, Stage::indirect | Stage::index_input | Stage::vertex | Stage::fragment,
+                Access::indirect_read | Access::index_read | Access::shader_read);
+        begin_target(test, commands);
+        bind_pso(commands, solid);
+        draw_indexed_indirect(commands, reinterpret_cast<D3D12TestRoot*>(boundary + 512), {boundary + 1024, 12}, IndexType::uint32, {boundary + 2048, 20});
+        end_render_pass(commands);
+        barrier(commands, Stage::color_output, Access::color_write, Stage::transfer, Access::transfer_read);
+        copy_texture_to_memory(commands, test.target, {boundary + 65536, 16384});
+        barrier(commands, Stage::transfer, Access::transfer_write, Stage::transfer, Access::transfer_read);
+        copy_memory(commands, {boundary + 65536, 16384}, {test.readback.range.gpu, 16384});
+        finish(test, commands);
+        check(covered(test) == corner_pixels, "draw from the second window");
+
+        const GpuHeap neighbor = create_gpu_heap(device, 65536);
+        check(reinterpret_cast<uintptr>(neighbor.range.gpu) == reinterpret_cast<uintptr>(boundary) + (uint64{4} << 30), "window after a large heap");
+        destroy_gpu_heap(neighbor);
         destroy_gpu_heap(heap);
     }
 
@@ -1076,8 +1168,11 @@ int main(int argc, char** argv)
     check_failure(!create_graphics_pso(device, {.fragment = tint, .color_targets = {color}}), "missing vertex shader");
     check_failure(!create_mesh_pso(device, {.mesh = vertex}), "mesh pipeline");
     for (MemoryType memory : {MemoryType::cpu_visible, MemoryType::gpu_only, MemoryType::readback})
+    {
+        const uint64 limit = memory == MemoryType::gpu_only && !warp ? uint64{1023} << 32 : largest;
         for (uint64 excess : {uint64{1}, uint64{1} << 20, uint64{1} << 30})
-            check_failure(!create_gpu_heap(device, largest + excess, memory).owner, "heap over the limit");
+            check_failure(!create_gpu_heap(device, limit + excess, memory).owner, "heap over the limit");
+    }
     check_failure(!create_sampler_descriptor_heap(device, 5000), "sampler heap capacity");
     check_failure(!get_texture_size_align(device, {.extent = {64, 64, 1}, .format = Format::bc7_unorm, .usage = TextureUsage::color_attachment}).size,
         "compressed attachment");
@@ -1088,6 +1183,17 @@ int main(int argc, char** argv)
     uint32 heap_count = 0;
     while (heap_count < 1024 && (heaps[heap_count] = create_gpu_heap(device, 16)).owner) ++heap_count;
     check_failure(heap_count == 1018, "1023 live GPU heaps");
+    if (!warp)
+    { // A large heap needs two free windows in a row.
+        destroy_gpu_heap(heaps[500]);
+        destroy_gpu_heap(heaps[502]);
+        check_failure(!create_gpu_heap(device, uint64{5} << 30, MemoryType::gpu_only).owner, "no two windows in a row");
+        destroy_gpu_heap(heaps[501]);
+        const GpuHeap large = create_gpu_heap(device, uint64{5} << 30, MemoryType::gpu_only);
+        check(large.owner && messages == 0, "two windows in a row");
+        destroy_gpu_heap(large);
+        for (uint32 i = 500; i < 503; ++i) heaps[i] = {};
+    }
     for (uint32 i = 0; i < heap_count; ++i) destroy_gpu_heap(heaps[i]);
 
     for (PSO* pso : {chain, solid, textured, based}) destroy_pso(pso);

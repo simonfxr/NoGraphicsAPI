@@ -23,6 +23,17 @@ struct Varyings { float4 position : SV_Position; float2 uv : V0; };
     write(r.output).Store(r.output.x + 4 * id.x, sum);
 }
 
+// Loads through one pointer in steps of 1 GiB. The addition carries into the window number.
+[numthreads(1, 1, 1)] void walk(uint3 id : SV_DispatchThreadID)
+{
+    const D3D12TestRoot r = root();
+    const uint offset = id.x << 30;
+    address a = r.input;
+    a.x += offset;
+    a.y += a.x < offset;
+    write(r.output).Store(r.output.x + 4 * id.x, read(a).Load(a.x));
+}
+
 // Two draws, 32 bytes apart, then an indexed draw and a dispatch.
 [numthreads(1, 1, 1)] void arguments()
 {
