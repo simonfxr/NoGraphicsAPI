@@ -51,6 +51,7 @@ enum class MemoryType : uint8
     cpu_visible,
     gpu_only,
     readback,
+    gpu_upload, // CPU-mapped GPU memory. Same as cpu_visible where that is GPU memory already or DeviceCaps::gpu_upload is false.
 };
 
 struct SizeAlign
@@ -471,6 +472,7 @@ struct DeviceCaps
     bool storage_root16 = false; // GPU roots can contain 16-bit floating-point and integer members.
     bool exact_fma32 = false; // OpFmaKHR with 32-bit operands.
     bool fragment_queries = false;
+    bool gpu_upload = false; // MemoryType::gpu_upload is GPU memory. Always true on Vulkan and Metal; needs resizable BAR on D3D12.
     bool descriptor_buffer_fallback = false; // Vulkan is using the optional descriptor-buffer fallback. Always false on Metal and D3D12.
     Backend backend = Backend::vulkan;
 };

@@ -37,7 +37,8 @@ Null is zero. Adding a byte offset on the CPU works as on the other backends. In
 
 Each GPU heap starts a window of its own. Views end with the heap, so accesses beyond it read zeros and write nothing. Shaders and copies can
 read and write heaps of every memory type: `cpu_visible` and `readback` heaps are the custom equivalents of D3D12 upload and readback heaps,
-which do not allow that.
+which do not allow that. `gpu_upload` heaps are D3D12 GPU upload heaps, video memory that the CPU writes directly. They need resizable BAR and
+driver support, which `DeviceCaps::gpu_upload` reports. Without it they are `cpu_visible` heaps in system memory.
 
 A heap holds at most 4095 MiB, or 2047 MiB on WARP: views and heaps of 4 GiB, or 2 GiB on WARP, read zeros or remove the device.
 `gpu_only` heaps can be larger if the GPU has buffers over 4 GiB. They take consecutive windows, one per started 4 GiB, so a 64-bit addition
@@ -132,4 +133,4 @@ window with the `fifo`, `mailbox` and `immediate` modes, but only before heaps c
 tests even without global barriers, so missing or too narrow ones can go unnoticed there.
 
 Untested: other vendors' drivers, and GPUs with more than 4 GiB of video memory or with unified memory. The Radeon has 4 GiB, so the test
-heap of 5 GiB does not fit into its video memory.
+heap of 5 GiB does not fit into its video memory. It reports no GPU upload heaps, so these have run only on WARP.

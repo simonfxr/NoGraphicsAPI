@@ -403,7 +403,7 @@ int main(int argc, char** argv)
 
     // Both ends of the largest heap. Views and heaps only 1 MiB larger fail, on WARP already at 2 GiB.
     const uint64 largest = (uint64{warp ? 2u : 4u} << 30) - (1 << 20);
-    for (MemoryType memory : {MemoryType::cpu_visible, MemoryType::gpu_only, MemoryType::readback})
+    for (MemoryType memory : {MemoryType::cpu_visible, MemoryType::gpu_only, MemoryType::readback, MemoryType::gpu_upload})
     {
         const GpuHeap heap = create_gpu_heap(device, largest, memory);
         if (!check(heap.owner != nullptr, "largest heap")) continue;
@@ -431,6 +431,29 @@ int main(int argc, char** argv)
         bool correct = true;
         for (uint32 i = 0; i < 16; ++i) correct &= read[i] == 4 * values[i] && read[16 + i] == 2 * values[i];
         check(correct, "both ends of the largest heap");
+        destroy_gpu_heap(heap);
+    }
+
+    { // The CPU writes a heap that may be video memory, and a shader reads it and writes back.
+        const GpuHeap heap = create_gpu_heap(device, 65536, MemoryType::gpu_upload);
+        if (!check(heap.range.cpu != nullptr, "mapped GPU upload heap")) return 1;
+        uint32 values[16];
+        for (uint32 i = 0; i < 16; ++i) values[i] = 13 * i + 1;
+        memcpy(heap.range.cpu + 256, values, 64);
+        const void* table[]{heap.range.gpu + 256};
+        memcpy(heap.range.cpu + 512, table, sizeof(table));
+        D3D12TestRoot root = make_root(heap.range.gpu + 512);
+        root.output = heap.range.gpu + 1024;
+        root.count = 1;
+        memcpy(heap.range.cpu, &root, sizeof(root));
+        commands = begin(test);
+        bind_pso(commands, chain);
+        dispatch(commands, heap.range.gpu, {16, 1, 1});
+        barrier(commands, Stage::compute, Access::shader_write, Stage::transfer, Access::transfer_read);
+        copy_memory(commands, {heap.range.gpu + 1024, 64}, {test.readback.range.gpu, 64});
+        finish(test, commands);
+        check(!memcmp(read, values, 64), caps.gpu_upload ? "GPU upload heap" : "GPU upload heap in system memory");
+        printf("GPU upload heaps: %s\n", caps.gpu_upload ? "yes" : "no");
         destroy_gpu_heap(heap);
     }
 
@@ -1421,7 +1444,7 @@ int main(int argc, char** argv)
     check_failure(!create_compute_pso(device, {.code = {code, sizeof(code)}}), "damaged container");
     check_failure(!create_graphics_pso(device, {.fragment = tint, .color_targets = {color}}), "missing vertex shader");
     check_failure(!create_mesh_pso(device, {.mesh = vertex}), "mesh pipeline");
-    for (MemoryType memory : {MemoryType::cpu_visible, MemoryType::gpu_only, MemoryType::readback})
+    for (MemoryType memory : {MemoryType::cpu_visible, MemoryType::gpu_only, MemoryType::readback, MemoryType::gpu_upload})
     {
         const uint64 limit = memory == MemoryType::gpu_only && !warp ? uint64{1023} << 32 : largest;
         for (uint64 excess : {uint64{1}, uint64{1} << 20, uint64{1} << 30})

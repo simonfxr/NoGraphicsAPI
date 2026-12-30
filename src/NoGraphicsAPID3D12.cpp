@@ -74,7 +74,7 @@ struct Device
     ID3D12CommandSignature* draw_signature = nullptr;
     ID3D12CommandSignature* draw_indexed_signature = nullptr;
     ID3D12CommandSignature* dispatch_signature = nullptr;
-    D3D12_HEAP_PROPERTIES heap_properties[3]{}; // By MemoryType.
+    D3D12_HEAP_PROPERTIES heap_properties[4]{}; // By MemoryType.
     uint64 view_size = 0; // Shaders reach this much of each window.
     uint64 max_heap_size = 0; // Without a CPU mapping. Others are limited to view_size.
     uint32 resource_stride = 0;
@@ -919,6 +919,10 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     device->heap_properties[static_cast<uint32>(MemoryType::cpu_visible)] = device->device->GetCustomHeapProperties(0, D3D12_HEAP_TYPE_UPLOAD);
     device->heap_properties[static_cast<uint32>(MemoryType::gpu_only)] = {.Type = D3D12_HEAP_TYPE_DEFAULT};
     device->heap_properties[static_cast<uint32>(MemoryType::readback)] = device->device->GetCustomHeapProperties(0, D3D12_HEAP_TYPE_READBACK);
+    D3D12_FEATURE_DATA_D3D12_OPTIONS16 options16{};
+    device->device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &options16, sizeof(options16));
+    device->heap_properties[static_cast<uint32>(MemoryType::gpu_upload)] = options16.GPUUploadHeapSupported
+        ? D3D12_HEAP_PROPERTIES{.Type = D3D12_HEAP_TYPE_GPU_UPLOAD} : device->heap_properties[static_cast<uint32>(MemoryType::cpu_visible)];
 
     const D3D12_ROOT_PARAMETER1 root_address{
         .ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
@@ -1012,6 +1016,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
         .storage_input_output16 = bool(options4.Native16BitShaderOpsSupported),
         .storage_root16 = bool(options4.Native16BitShaderOpsSupported),
         .fragment_queries = true,
+        .gpu_upload = bool(options16.GPUUploadHeapSupported),
         .backend = Backend::d3d12,
     };
 

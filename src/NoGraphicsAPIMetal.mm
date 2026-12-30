@@ -715,6 +715,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
             .indirect_mesh_draw = [device->metal supportsFamily:MTLGPUFamilyApple9],
             .storage_push_constant16 = false,
             .storage_root16 = true,
+            .gpu_upload = true,
             .backend = Backend::metal,
         };
         if (desc.window)
@@ -912,7 +913,7 @@ GpuHeap create_gpu_heap(Device* device, uint64 byte_count, MemoryType memory) no
     @autoreleasepool
     {
         MTLResourceOptions options = memory == MemoryType::gpu_only ? MTLResourceStorageModePrivate : MTLResourceStorageModeShared;
-        if (memory == MemoryType::cpu_visible) options |= MTLResourceCPUCacheModeWriteCombined;
+        if (memory == MemoryType::cpu_visible || memory == MemoryType::gpu_upload) options |= MTLResourceCPUCacheModeWriteCombined;
         options |= MTLResourceHazardTrackingModeUntracked;
         const MTLSizeAndAlign requirements = [device->metal heapBufferSizeAndAlignWithLength:byte_count options:options];
         if (!requirements.size || !requirements.align) { report_error("GPU heap memory requirements", nil); return {}; }

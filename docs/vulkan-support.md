@@ -65,7 +65,7 @@ prefer a non-host-visible type, but can use a host-visible UMA type without mapp
 Upload and descriptor heaps have no host-only fallback. Non-coherent mapped memory is not used.
 
 `create_gpu_heap()` returns one application-sized block. `cpu_visible`, `gpu_only`, and `readback`
-provide addressable data storage. Opaque texture and sampler descriptor heaps use separate creation APIs.
+provide addressable data storage; `gpu_upload` is the same as `cpu_visible`. Opaque texture and sampler descriptor heaps use separate creation APIs.
 `GpuCpuRange<T>::size` is always bytes, regardless of `T`, and a GPU-only heap has a null CPU pointer.
 
 When device-address commands are unavailable, index, indirect and copy operations resolve addresses through

@@ -20,7 +20,7 @@ graphics stages; each draw or dispatch takes an application-owned GPU pointer di
 
 ## GPU pointers and descriptor heaps
 
-`create_gpu_heap()` provides mapped CPU-visible, GPU-only or readback storage. Applications partition
+`create_gpu_heap()` provides mapped CPU-visible, GPU-only, readback or GPU upload storage. Applications partition
 it and put typed GPU pointers directly in shared CPU/shader structures. Buffer data occupies no
 descriptor slots. `GpuRange {gpu, size}` supplies a non-owning address interval to copy, index and
 indirect commands. The optional utility library provides allocation policies; the graphics API does

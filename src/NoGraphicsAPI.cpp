@@ -1385,6 +1385,7 @@ GpuHeap Device::allocate_gpu_heap(VkDeviceSize size, MemoryType memory) noexcept
     switch (memory)
     {
     case MemoryType::cpu_visible:
+    case MemoryType::gpu_upload:
         required = cpu_visible_memory_properties;
         break;
     case MemoryType::gpu_only:
@@ -2539,6 +2540,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
         .storage_root16 = !selected.descriptor_heap || selected.uniform_buffer16,
         .exact_fma32 = selected.exact_fma32,
         .fragment_queries = selected.fragment_queries,
+        .gpu_upload = true,
         .descriptor_buffer_fallback = !selected.descriptor_heap,
         .backend = Backend::vulkan,
     };
