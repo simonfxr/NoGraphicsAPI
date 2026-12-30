@@ -148,6 +148,54 @@ uint32 covered(const Test& test, uint32 value = 0xffffffff)
     return count;
 }
 
+// Keeps the GPU busy with small submissions for about the given time.
+struct Load
+{
+    const PSO* chain = nullptr;
+    GpuHeap heap{};
+    CommandPool* pool = nullptr;
+    uint32 dispatches = 1; // For 20 ms.
+};
+
+uint64 occupy(Test& test, Load& load, uint32 milliseconds)
+{
+    reset_command_pool(load.pool);
+    for (uint32 time = 0; time < milliseconds; time += 20)
+    {
+        CommandBuffer* commands = begin_commands(load.pool);
+        bind_pso(commands, load.chain);
+        for (uint32 i = 0; i < load.dispatches; ++i)
+        {
+            dispatch(commands, load.heap.range.gpu, {1024, 1, 1});
+            barrier(commands, Stage::compute, Access::shader_write, Stage::compute, Access::shader_read | Access::shader_write);
+        }
+        end_commands(commands);
+        submit(test.device, {.commands = {commands}, .completion = {test.timeline, ++test.submitted}});
+    }
+    return test.submitted;
+}
+
+Load create_load(Test& test, const PSO* chain)
+{
+    constexpr uint32 count = 1024;
+    Load load{.chain = chain, .heap = create_gpu_heap(test.device, 65536), .pool = create_command_pool(test.device)};
+    D3D12TestRoot root = make_root(load.heap.range.gpu + 1024);
+    root.output = load.heap.range.gpu + 32768;
+    root.count = count;
+    memcpy(load.heap.range.cpu, &root, sizeof(root));
+    const void* const values = load.heap.range.gpu + 16384;
+    for (uint32 i = 0; i < count; ++i) memcpy(load.heap.range.cpu + 1024 + 8 * i, &values, 8);
+    for (uint32 i = 0; i < 2; ++i) // The first run compiles.
+    {
+        const ULONGLONG start = GetTickCount64();
+        wait_timeline({test.timeline, occupy(test, load, 200)});
+        const uint32 time = static_cast<uint32>(GetTickCount64() - start);
+        if (i) load.dispatches = load.dispatches * 200 / (time ? time : 1) + 1;
+        else load.dispatches = time < 100 ? 16 : 1;
+    }
+    return load;
+}
+
 struct ThreadWork
 {
     const PSO* pso;
@@ -157,6 +205,28 @@ struct ThreadWork
     RenderView* color;
     RenderView* depth;
 };
+
+struct HeapWork
+{
+    Device* device;
+    GpuHeap heaps[8];
+};
+
+// Each thread keeps eight heaps and replaces them in turn. The values tell whose the memory is.
+DWORD WINAPI heap_thread(void* data)
+{
+    HeapWork& work = *static_cast<HeapWork*>(data);
+    for (uint32 i = 0; i < 64; ++i)
+    {
+        GpuHeap& heap = work.heaps[i % 8];
+        destroy_gpu_heap(heap);
+        heap = create_gpu_heap(work.device, 4096 + 65536 * (i % 5));
+        if (!heap.owner) return 1;
+        const uint32 value = static_cast<uint32>(reinterpret_cast<uintptr>(heap.range.gpu) >> 16);
+        for (uint32 word = 0; word < 16; ++word) memcpy(heap.range.cpu + heap.range.size - 64 + 4 * word, &value, 4);
+    }
+    return 0;
+}
 
 DWORD WINAPI record_thread(void* data)
 {
@@ -364,6 +434,29 @@ int main(int argc, char** argv)
         destroy_gpu_heap(heap);
     }
 
+    { // Memory of a destroyed heap is gone: reads return zero and writes are dropped.
+        const GpuHeap heap = create_gpu_heap(device, 65536, MemoryType::gpu_only);
+        uint32 values[16];
+        for (uint32 i = 0; i < 16; ++i) values[i] = i + 1;
+        commands = begin(test);
+        copy_memory(commands, {upload(test, values, 16), 64}, {heap.range.gpu, 64});
+        finish(test, commands);
+        destroy_gpu_heap(heap);
+        commands = begin(test);
+        const void* table[]{upload(test, values, 16), heap.range.gpu};
+        D3D12TestRoot root = make_root(upload(test, table, 2));
+        bind_pso(commands, chain);
+        root.output = heap.range.gpu;
+        root.count = 1;
+        dispatch(commands, upload(test, &root), {16, 1, 1});
+        barrier(commands, Stage::compute, Access::shader_write, Stage::compute, Access::shader_read);
+        root.output = test.readback.range.gpu;
+        root.count = 2;
+        dispatch(commands, upload(test, &root), {16, 1, 1});
+        finish(test, commands);
+        check(!memcmp(read, values, 64), "address of a destroyed heap");
+    }
+
     if (!warp)
     { // A heap in two windows. Shaders cannot reach the last MiB of the first one, commands can.
         const GpuHeap heap = create_gpu_heap(device, uint64{5} << 30, MemoryType::gpu_only);
@@ -453,6 +546,167 @@ int main(int argc, char** argv)
         check(reinterpret_cast<uintptr>(neighbor.range.gpu) == reinterpret_cast<uintptr>(boundary) + (uint64{4} << 30), "window after a large heap");
         destroy_gpu_heap(neighbor);
         destroy_gpu_heap(heap);
+    }
+
+    { // An overrun into the next heap does nothing.
+        const GpuHeap low = create_gpu_heap(device, 65536, MemoryType::gpu_only), high = create_gpu_heap(device, 65536, MemoryType::gpu_only);
+        uint32 values[16];
+        for (uint32 i = 0; i < 16; ++i) values[i] = i + 40;
+        const uint32 zeros[16]{};
+        commands = begin(test);
+        const void* table[]{upload(test, values, 16)};
+        copy_memory(commands, {upload(test, zeros, 16), 64}, {high.range.gpu, 64});
+        barrier(commands, Stage::transfer, Access::transfer_write, Stage::compute, Access::shader_write);
+        D3D12TestRoot root = make_root(upload(test, table));
+        root.output = low.range.gpu + 65536;
+        root.count = 1;
+        bind_pso(commands, chain);
+        dispatch(commands, upload(test, &root), {16, 1, 1});
+        barrier(commands, Stage::compute, Access::shader_write, Stage::transfer, Access::transfer_read);
+        copy_memory(commands, {high.range.gpu, 64}, {test.readback.range.gpu, 64});
+        finish(test, commands);
+        check(!memcmp(read, zeros, 64), "overrun between heaps");
+        destroy_gpu_heap(low);
+        destroy_gpu_heap(high);
+    }
+
+    // GPU-based validation waits for each submission, so nothing overlaps.
+    char validation[8]{};
+    GetEnvironmentVariableA("NGA_D3D12_DEBUG", validation, sizeof(validation));
+    const bool overlap = strcmp(validation, "2");
+    Load load = create_load(test, chain);
+    { // Nothing waits for a busy GPU, and all heaps work.
+        static GpuHeap many[300];
+        const uint64 busy = occupy(test, load, 1500);
+        for (uint32 i = 0; i < 200; ++i) many[i] = create_gpu_heap(device, 65536 + 65536 * (i % 3), i % 2 ? MemoryType::gpu_only : MemoryType::cpu_visible);
+        for (uint32 i = 0; i < 100; ++i) destroy_gpu_heap(many[i]);
+        for (uint32 i = 200; i < 300; ++i) many[i] = create_gpu_heap(device, 65536, MemoryType::gpu_only);
+        const GpuHeap large = create_gpu_heap(device, 64 << 20, MemoryType::gpu_only);
+        const TextureHeap large_textures = create_texture_heap(device, 64 << 20);
+        TextureDescriptorHeap* descriptors = create_texture_descriptor_heap(device, 16);
+        commands = begin(test);
+        const uint32 values[16]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+        for (uint32 i = 100; i < 300; ++i)
+        {
+            // Every heap stores the values and its number.
+            uint32 marked[16];
+            for (uint32 word = 0; word < 16; ++word) marked[word] = values[word] + 100 * i;
+            copy_memory(commands, {upload(test, marked, 16), 64}, {many[i].range.gpu + many[i].range.size - 64, 64});
+        }
+        barrier(commands, Stage::transfer, Access::transfer_write, Stage::compute | Stage::transfer, Access::shader_read | Access::transfer_read);
+        const void* table[200];
+        for (uint32 i = 0; i < 200; ++i) table[i] = many[100 + i].range.gpu + many[100 + i].range.size - 64;
+        D3D12TestRoot root = make_root(upload(test, table, 200));
+        root.output = test.readback.range.gpu;
+        root.count = 200;
+        bind_pso(commands, chain);
+        dispatch(commands, upload(test, &root), {16, 1, 1});
+        for (uint32 i = 0; i < 200; ++i)
+            copy_memory(commands, {many[100 + i].range.gpu + many[100 + i].range.size - 64, 64}, {test.readback.range.gpu + 64 + 64 * i, 64});
+        barrier(commands, Stage::compute | Stage::transfer, Access::shader_write | Access::transfer_write, Stage::host, Access::host_read);
+        end_commands(commands);
+        submit(device, {.commands = {commands}, .completion = {test.timeline, ++test.submitted}});
+        check(!overlap || timeline_completed_value(test.timeline) < busy, "no call waits for a busy GPU");
+        wait_timeline({test.timeline, test.submitted});
+        test.used = 0;
+        bool correct = large.owner && large_textures.owner && descriptors;
+        for (uint32 word = 0; word < 16; ++word)
+        {
+            correct &= read[word] == 200 * values[word] + 100 * (100 + 299) * 100;
+            for (uint32 i = 0; i < 200; ++i) correct &= read[16 + 16 * i + word] == values[word] + 100 * (100 + i);
+        }
+        check(correct, "heaps created while the GPU is busy");
+        for (uint32 i = 100; i < 300; ++i) destroy_gpu_heap(many[i]);
+        destroy_gpu_heap(large);
+        destroy_texture_heap(large_textures);
+        destroy_texture_descriptor_heap(descriptors);
+    }
+
+    { // Heaps take over the addresses of others while the GPU works on neither.
+        CommandPool* pools[16];
+        bool reused = true, in_flight = true;
+        void* address = nullptr;
+        for (uint32 round = 0; round < 16; ++round)
+        {
+            const GpuHeap heap = create_gpu_heap(device, 65536 * (1 + round % 2), MemoryType::gpu_only);
+            reused &= !round || heap.range.gpu == address;
+            address = heap.range.gpu;
+            pools[round] = create_command_pool(device);
+            commands = begin_commands(pools[round]);
+            uint32 values[16];
+            for (uint32 i = 0; i < 16; ++i) values[i] = 1000 * round + i;
+            const void* table[]{upload(test, values, 16)};
+            const void* second[]{heap.range.gpu + 256};
+            D3D12TestRoot root = make_root(upload(test, table));
+            root.output = heap.range.gpu + 256;
+            root.count = 1;
+            bind_pso(commands, chain);
+            dispatch(commands, upload(test, &root), {16, 1, 1});
+            barrier(commands, Stage::compute, Access::shader_write, Stage::compute, Access::shader_read);
+            root = make_root(upload(test, second));
+            root.output = test.readback.range.gpu + 64 * round;
+            root.count = 1;
+            dispatch(commands, upload(test, &root), {16, 1, 1});
+            barrier(commands, Stage::compute, Access::shader_write, Stage::host, Access::host_read);
+            end_commands(commands);
+            submit(device, {.commands = {commands}, .completion = {test.timeline, ++test.submitted}});
+            const uint64 last_use = test.submitted;
+            const uint64 busy = occupy(test, load, 100);
+            wait_timeline({test.timeline, last_use});
+            destroy_gpu_heap(heap);
+            in_flight &= timeline_completed_value(test.timeline) < busy;
+            const GpuHeap next = create_gpu_heap(device, 65536, MemoryType::gpu_only);
+            reused &= next.range.gpu == address;
+            destroy_gpu_heap(next);
+            wait_timeline({test.timeline, busy}); // The next load reuses its command buffers.
+        }
+        test.used = 0;
+        bool correct = true;
+        for (uint32 i = 0; i < 16 * 16; ++i) correct &= read[i] == 1000 * (i / 16) + i % 16;
+        check(correct && (in_flight || !overlap), "address reuse with work in flight");
+        check(reused, "addresses are free at once");
+        for (CommandPool* pool : pools) destroy_command_pool(pool);
+    }
+
+    { // Threads replace heaps while the GPU is busy.
+        HeapWork work[4]{};
+        HANDLE threads[4];
+        const uint64 busy = occupy(test, load, 1500);
+        for (uint32 i = 0; i < 4; ++i)
+        {
+            work[i].device = device;
+            threads[i] = CreateThread(nullptr, 0, heap_thread, &work[i], 0, nullptr);
+        }
+        WaitForMultipleObjects(4, threads, TRUE, INFINITE);
+        check(!overlap || timeline_completed_value(test.timeline) < busy, "no thread waits for a busy GPU");
+        wait_timeline({test.timeline, busy});
+        bool correct = true;
+        const void* table[32];
+        uint32 expected = 0;
+        for (uint32 i = 0; i < 4; ++i)
+        {
+            DWORD exit_code = 1;
+            GetExitCodeThread(threads[i], &exit_code);
+            CloseHandle(threads[i]);
+            correct &= exit_code == 0;
+            for (uint32 slot = 0; slot < 8; ++slot)
+            {
+                const GpuCpuRange<byte>& range = work[i].heaps[slot].range;
+                table[8 * i + slot] = range.gpu + range.size - 64;
+                expected += static_cast<uint32>(reinterpret_cast<uintptr>(range.gpu) >> 16);
+            }
+        }
+        commands = begin(test);
+        D3D12TestRoot root = make_root(upload(test, table, 32));
+        root.output = test.readback.range.gpu;
+        root.count = 32;
+        bind_pso(commands, chain);
+        dispatch(commands, upload(test, &root), {16, 1, 1});
+        finish(test, commands);
+        for (uint32 i = 0; i < 16; ++i) correct &= read[i] == expected;
+        check(correct, "heaps from four threads");
+        for (HeapWork& item : work)
+            for (const GpuHeap& heap : item.heaps) destroy_gpu_heap(heap);
     }
 
     { // Compute writes vertices' draw arguments; draws with a 32-byte stride, indexed, contiguous and dispatched.
@@ -1182,7 +1436,7 @@ int main(int argc, char** argv)
     static GpuHeap heaps[1024];
     uint32 heap_count = 0;
     while (heap_count < 1024 && (heaps[heap_count] = create_gpu_heap(device, 16)).owner) ++heap_count;
-    check_failure(heap_count == 1018, "1023 live GPU heaps");
+    check_failure(heap_count == 1017, "1023 live GPU heaps");
     if (!warp)
     { // A large heap needs two free windows in a row.
         destroy_gpu_heap(heaps[500]);
@@ -1197,6 +1451,8 @@ int main(int argc, char** argv)
     for (uint32 i = 0; i < heap_count; ++i) destroy_gpu_heap(heaps[i]);
 
     for (PSO* pso : {chain, solid, textured, based}) destroy_pso(pso);
+    destroy_command_pool(load.pool);
+    destroy_gpu_heap(load.heap);
     destroy_gpu_heap(first);
     destroy_gpu_heap(second);
     destroy_gpu_heap(test.upload);
