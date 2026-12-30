@@ -571,24 +571,33 @@ int main(int argc, char** argv)
         destroy_gpu_heap(heap);
     }
 
-    { // An overrun into the next heap does nothing.
-        const GpuHeap low = create_gpu_heap(device, 65536, MemoryType::gpu_only), high = create_gpu_heap(device, 65536, MemoryType::gpu_only);
+    // An overrun does not reach the next heap, also if the size is a multiple of 4 GiB or almost one.
+    for (uint64 size : {uint64{65536}, uint64{4} << 30, (uint64{4} << 30) - 16})
+    {
+        if (warp && size > largest) continue;
+        const GpuHeap low = create_gpu_heap(device, size, MemoryType::gpu_only), high = create_gpu_heap(device, 65536, MemoryType::gpu_only);
+        if (!check(low.owner && high.owner, "neighboring heaps")) return 1;
+        const uint64 windows = (reinterpret_cast<uintptr>(high.range.gpu) - reinterpret_cast<uintptr>(low.range.gpu)) >> 32;
+        check(windows == (size > largest ? 2 : 1), "windows of a heap");
         uint32 values[16];
         for (uint32 i = 0; i < 16; ++i) values[i] = i + 40;
-        const uint32 zeros[16]{};
+        const uint32 zeros[2048]{};
         commands = begin(test);
         const void* table[]{upload(test, values, 16)};
-        copy_memory(commands, {upload(test, zeros, 16), 64}, {high.range.gpu, 64});
+        copy_memory(commands, {upload(test, zeros, 2048), 8192}, {high.range.gpu, 8192});
         barrier(commands, Stage::transfer, Access::transfer_write, Stage::compute, Access::shader_write);
         D3D12TestRoot root = make_root(upload(test, table));
-        root.output = low.range.gpu + 65536;
         root.count = 1;
         bind_pso(commands, chain);
-        dispatch(commands, upload(test, &root), {16, 1, 1});
+        for (uint64 excess : {0, 4096})
+        {
+            root.output = low.range.gpu + size + excess;
+            dispatch(commands, upload(test, &root), {16, 1, 1});
+        }
         barrier(commands, Stage::compute, Access::shader_write, Stage::transfer, Access::transfer_read);
-        copy_memory(commands, {high.range.gpu, 64}, {test.readback.range.gpu, 64});
+        copy_memory(commands, {high.range.gpu, 8192}, {test.readback.range.gpu, 8192});
         finish(test, commands);
-        check(!memcmp(read, zeros, 64), "overrun between heaps");
+        check(!memcmp(read, zeros, 8192), "overrun between heaps");
         destroy_gpu_heap(low);
         destroy_gpu_heap(high);
     }

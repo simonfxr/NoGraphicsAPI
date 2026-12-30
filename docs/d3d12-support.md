@@ -35,14 +35,16 @@ buffer views:
 Null is zero. Adding a byte offset on the CPU works as on the other backends. In a root or any other structure an address occupies two
 32-bit words, the offset first. The backend maps the window back to its buffer for copies, index buffers and indirect arguments.
 
-Each GPU heap starts a window of its own. Views end with the heap, so accesses beyond it read zeros and write nothing. Shaders and copies can
-read and write heaps of every memory type: `cpu_visible` and `readback` heaps are the custom equivalents of D3D12 upload and readback heaps,
-which do not allow that. `gpu_upload` heaps are D3D12 GPU upload heaps, video memory that the CPU writes directly. They need resizable BAR and
-driver support, which `DeviceCaps::gpu_upload` reports. Without it they are `cpu_visible` heaps in system memory.
+Each GPU heap starts a window of its own. Views end with the heap, and at least 1 MiB of addresses after it belongs to no other. A shader that
+overruns a heap by less reads zeros and writes nothing. Shaders and copies can read and write heaps of every memory type: `cpu_visible` and
+`readback` heaps are the custom equivalents of D3D12 upload and readback heaps, which do not allow that. `gpu_upload` heaps are D3D12 GPU
+upload heaps, video memory that the CPU writes directly. They need resizable BAR and driver support, which `DeviceCaps::gpu_upload` reports.
+Without it they are `cpu_visible` heaps in system memory.
 
 A heap holds at most 4095 MiB, or 2047 MiB on WARP: views and heaps of 4 GiB, or 2 GiB on WARP, read zeros or remove the device.
-`gpu_only` heaps can be larger if the GPU has buffers over 4 GiB. They take consecutive windows, one per started 4 GiB, so a 64-bit addition
-carries from one into the next. Commands can use all of such a heap, also across windows. **Shaders cannot reach offsets `0xfff00000` to
+`gpu_only` heaps can be larger on discrete GPUs with buffers over 4 GiB. With unified memory they fail with an error, because large heaps in
+system memory can remove the device. They take as many consecutive windows as their size plus 1 MiB needs, so a 64-bit addition carries from
+one into the next. Commands can use all of such a heap, also across windows. **Shaders cannot reach offsets `0xfff00000` to
 `0xffffffff` of its windows**, the last MiB: reads return zero and writes are dropped. One access must not cross into the next window either.
 
 Live heaps have at most 1023 windows together. A higher number would need descriptor slots beyond 2047, where textures start.
@@ -119,8 +121,8 @@ The device has one general queue. Requests for compute-only or copy-only queues 
 `DeviceCaps::indirect_mesh_draw` is false. D3D12 has 24-bit depth only together with stencil: `d24_unorm` leaves that plane unused, and
 `sampled_depth` is `d32_float`. sRGB R8 and RG8, `r5g5b5a1_unorm`, `bgra8_uint`, `s8_uint`, ETC2 and ASTC formats are unsupported.
 
-Presentation uses a flip-model swapchain of at least three images with a frame latency waitable object. `immediate` needs tearing support, `adaptive` is unavailable,
-and `set_present_interval()` returns false. `rgba16_float` requires `ColorSpace::extended_srgb_linear`.
+Presentation uses a flip-model swapchain of at least three images with a frame latency waitable object. `immediate` needs tearing support,
+`adaptive` is unavailable, and `set_present_interval()` returns false. `rgba16_float` requires `ColorSpace::extended_srgb_linear`.
 
 ## Validation and what is untested
 

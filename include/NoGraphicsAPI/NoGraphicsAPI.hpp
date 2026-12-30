@@ -787,8 +787,8 @@ void submit_and_present(Device* device, const SubmitDesc& desc) noexcept;
 
 // Every non-null returned pointer is 16-byte aligned. The GPU base also satisfies DeviceCaps::root_alignment.
 // Metal and Vulkan without device-address commands support at most 64 live GPU heaps per device.
-// D3D12 heaps hold at most 4095 MiB, on software devices 2047 MiB. Larger gpu_only heaps work if the GPU has buffers of that size, but shaders
-// cannot reach the last MiB before each multiple of 4 GiB in their addresses. At most 1023 heaps may be live, counting a larger one once per 4 GiB.
+// D3D12 heaps hold at most 4095 MiB, on software devices 2047 MiB. Larger gpu_only heaps work on discrete GPUs with buffers of that size, but
+// shaders cannot reach the last MiB before each multiple of 4 GiB in their addresses. At most 1023 heaps may be live, fewer with larger ones.
 [[nodiscard]] GpuHeap create_gpu_heap(Device* device, uint64 byte_count, MemoryType memory = MemoryType::cpu_visible) noexcept;
 void destroy_gpu_heap(const GpuHeap& heap) noexcept;
 

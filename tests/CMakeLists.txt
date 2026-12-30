@@ -20,8 +20,8 @@ if(NOGRAPHICSAPI_BACKEND STREQUAL "d3d12")
     target_link_libraries(test_d3d12 PRIVATE NoGraphicsAPI::NoGraphicsAPI NoGraphicsAPIUtility::types)
     target_compile_definitions(test_d3d12 PRIVATE NOGRAPHICSAPI_D3D12_SHADERS="${CMAKE_CURRENT_BINARY_DIR}/shaders")
     # vertex_base reads the draw's base vertex and instance, which needs Shader Model 6.8.
-    foreach(shader IN ITEMS cs_6_6:chain cs_6_6:walk cs_6_6:arguments cs_6_6:storage cs_6_6:load3d cs_6_6:load_stencil vs_6_6:vertex vs_6_8:vertex_base vs_6_6:screen
-            ps_6_6:tint ps_6_6:face ps_6_6:sampled ps_6_6:white)
+    foreach(shader IN ITEMS cs_6_6:chain cs_6_6:walk cs_6_6:arguments cs_6_6:storage cs_6_6:load3d cs_6_6:load_stencil
+            vs_6_6:vertex vs_6_8:vertex_base vs_6_6:screen ps_6_6:tint ps_6_6:face ps_6_6:sampled ps_6_6:white)
         string(REPLACE ":" ";" shader ${shader})
         list(GET shader 0 profile)
         list(GET shader 1 entry)

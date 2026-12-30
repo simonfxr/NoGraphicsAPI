@@ -907,9 +907,12 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
 
     D3D12_FEATURE_DATA_GPU_VIRTUAL_ADDRESS_SUPPORT address_support{};
     device->device->CheckFeatureSupport(D3D12_FEATURE_GPU_VIRTUAL_ADDRESS_SUPPORT, &address_support, sizeof(address_support));
-    // Devices whose buffers can exceed 4 GiB have larger heaps in video memory. WARP has none.
+    D3D12_FEATURE_DATA_ARCHITECTURE1 architecture{};
+    device->device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, &architecture, sizeof(architecture));
+    // Devices whose buffers can exceed 4 GiB have larger heaps in video memory. In system memory these can remove the device, and with unified
+    // memory there is no other.
     device->max_heap_size = device->view_size;
-    if (address_support.MaxGPUVirtualAddressBitsPerResource > 32)
+    if (address_support.MaxGPUVirtualAddressBitsPerResource > 32 && !architecture.UMA)
     {
         const uint64 buffer_size = uint64{1} << address_support.MaxGPUVirtualAddressBitsPerResource;
         device->max_heap_size = buffer_size < (max_windows - 1) * window_size ? buffer_size : (max_windows - 1) * window_size;
@@ -1246,7 +1249,9 @@ GpuHeap create_gpu_heap(Device* device, uint64 byte_count, MemoryType memory) no
     }
     // Raw views address whole words.
     const uint64 size = align_up(byte_count, 16);
-    GpuHeapOwner* heap = new GpuHeapOwner{.state = device, .window_count = static_cast<uint32>(align_up(size, window_size) / window_size)};
+    // At least the last MiB of the windows stays empty, so that an overrun does not reach the next heap.
+    const uint64 windows_end = align_up(size + window_size - device->view_size, window_size);
+    GpuHeapOwner* heap = new GpuHeapOwner{.state = device, .window_count = static_cast<uint32>(windows_end / window_size)};
     const D3D12_HEAP_DESC desc{
         .SizeInBytes = align_up(size, size > device->view_size ? 1 << 20 : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT), // Skips sizes just below 4 GiB.
         .Properties = device->heap_properties[static_cast<uint32>(memory)],
@@ -1268,12 +1273,12 @@ GpuHeap create_gpu_heap(Device* device, uint64 byte_count, MemoryType memory) no
             for (uint32 index = 0; index < heap->window_count; ++index)
             {
                 Window& window = device->windows[heap->window + index];
-                window = {.buffer = heap->buffer, .offset = index * window_size, .srv_buffer = heap->buffer};
+                window = {.buffer = heap->buffer, .offset = index * window_size, .srv_buffer = index ? nullptr : heap->buffer};
                 window.address = heap->buffer->GetGPUVirtualAddress() + window.offset;
+                if (window.offset >= size) continue; // Empty. Its views stay null.
                 const uint64 rest = size - window.offset;
                 if (index)
                 {
-                    window.srv_buffer = nullptr;
                     const uint64 srv_size = rest < window_size ? rest : window_size;
                     const Error srv_error = create_placed_buffer(device, heap->memory, window.offset, srv_size, &window.srv_buffer);
                     if (srv_error != Error::none) error = srv_error;
