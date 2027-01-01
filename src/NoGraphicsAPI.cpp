@@ -56,8 +56,8 @@ constexpr uint32 max_present_modes = 16;
 constexpr uint32 gpu_allocation_alignment = 16;
 constexpr uint32 max_surface_formats = 256; // Wayland exposes many format and color space pairs.
 constexpr uint32 format_count = static_cast<uint32>(Format::undefined);
-constexpr VkShaderStageFlags descriptor_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_TASK_BIT_EXT |
-    VK_SHADER_STAGE_MESH_BIT_EXT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+constexpr VkShaderStageFlags base_stages = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
+constexpr VkShaderStageFlags mesh_stages = VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
 
 enum class DescriptorHeapType : uint8
 {
@@ -769,6 +769,7 @@ struct Device
     VkDeviceSize descriptor_offsets[3]{};
     uint32 descriptor_counts[3]{};
     VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
+    VkShaderStageFlags descriptor_stages = base_stages; // With mesh_stages if the device has them.
     bool descriptor_heap = false;
     bool swapchain_maintenance = false;
     PFN_vkGetSwapchainTimeDomainPropertiesEXT get_time_domains = nullptr;
@@ -1628,37 +1629,53 @@ struct QueriedFeatures
     VkPhysicalDeviceShaderFmaFeaturesKHR fma{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR};
 
     explicit QueriedFeatures(bool presentation, bool include_unified_image_layouts, bool include_address_commands, bool native_heap,
-                             bool relative_present, bool include_fma, bool include_present_wait)
+                             bool relative_present, bool include_fma, bool include_present_wait, bool include_mesh_shader)
     {
-        core.pNext = include_fma ? static_cast<void*>(&fma) : static_cast<void*>(&vulkan11);
-        fma.pNext = &vulkan11;
-        vulkan11.pNext = &vulkan12;
-        vulkan12.pNext = &vulkan13;
-        vulkan13.pNext = &vulkan14;
-        vulkan14.pNext = native_heap ? static_cast<void*>(&descriptor_heap) : static_cast<void*>(&descriptor_buffer);
-        descriptor_heap.pNext = &untyped_pointers;
-        untyped_pointers.pNext = &descriptor_buffer;
-        descriptor_buffer.pNext = include_address_commands ? static_cast<void*>(&address_commands) : static_cast<void*>(&unified_image_layouts);
-        address_commands.pNext = &unified_image_layouts;
-        unified_image_layouts.pNext = &mesh_shader;
-        if (!include_unified_image_layouts)
-        {
-            descriptor_buffer.pNext = include_address_commands ? static_cast<void*>(&address_commands) : static_cast<void*>(&mesh_shader);
-            address_commands.pNext = &mesh_shader;
-        }
-        if (native_heap) untyped_pointers.pNext = descriptor_buffer.pNext;
-        mesh_shader.pNext = presentation ? &swapchain_maintenance1 : nullptr;
+        // Link from the back so that each optional structure can be left out.
+        void* next = presentation ? &swapchain_maintenance1 : nullptr;
         if (include_present_wait)
         {
-            present_wait.pNext = mesh_shader.pNext;
+            present_wait.pNext = next;
             present_id.pNext = &present_wait;
-            mesh_shader.pNext = &present_id;
+            next = &present_id;
         }
         if (relative_present)
         {
-            present_timing.pNext = mesh_shader.pNext;
-            mesh_shader.pNext = &present_timing;
+            present_timing.pNext = next;
+            next = &present_timing;
         }
+        if (include_mesh_shader)
+        {
+            mesh_shader.pNext = next;
+            next = &mesh_shader;
+        }
+        if (include_unified_image_layouts)
+        {
+            unified_image_layouts.pNext = next;
+            next = &unified_image_layouts;
+        }
+        if (include_address_commands)
+        {
+            address_commands.pNext = next;
+            next = &address_commands;
+        }
+        if (native_heap)
+        {
+            untyped_pointers.pNext = next;
+            descriptor_heap.pNext = &untyped_pointers;
+            next = &descriptor_heap;
+        }
+        else
+        {
+            descriptor_buffer.pNext = next;
+            next = &descriptor_buffer;
+        }
+        vulkan14.pNext = next;
+        vulkan13.pNext = &vulkan14;
+        vulkan12.pNext = &vulkan13;
+        vulkan11.pNext = &vulkan12;
+        fma.pNext = &vulkan11;
+        core.pNext = include_fma ? static_cast<void*>(&fma) : static_cast<void*>(&vulkan11);
     }
 };
 
@@ -1674,6 +1691,7 @@ struct Candidate
     VkPhysicalDeviceMemoryProperties memory_properties{};
     bool unified_image_layouts = false;
     bool address_commands = false;
+    bool mesh_shaders = false;
     bool image_cube_array = false;
     bool texture_compression_bc = false;
     bool texture_compression_astc = false;
@@ -1739,15 +1757,11 @@ Error inspect_candidate(VkPhysicalDevice physical_device, VkSurfaceKHR surface, 
             ? (untyped_extension ? "VK_EXT_descriptor_buffer" : "VK_KHR_shader_untyped_pointers or VK_EXT_descriptor_buffer")
             : (untyped_extension ? "VK_EXT_descriptor_heap or VK_EXT_descriptor_buffer"
                                  : "VK_EXT_descriptor_heap + VK_KHR_shader_untyped_pointers, or VK_EXT_descriptor_buffer");
-    constexpr const char* required_extensions[]{
-        VK_EXT_MESH_SHADER_EXTENSION_NAME,
-        VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-    };
-    for (uint32 index = 0; index < (surface ? 2u : 1u); ++index)
-    {
-        if (!has_name({extensions, extension_count}, required_extensions[index]))
-            output.missing_extensions[output.missing_extension_count++] = required_extensions[index];
-    }
+    const bool mesh_extension = has_name({extensions, extension_count}, VK_EXT_MESH_SHADER_EXTENSION_NAME);
+    if (desc.require_mesh_shaders && !mesh_extension)
+        output.missing_extensions[output.missing_extension_count++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
+    if (surface && !has_name({extensions, extension_count}, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
+        output.missing_extensions[output.missing_extension_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
     const bool khr_swapchain_maintenance1 = khr_surface_maintenance1 &&
                                             has_name({extensions, extension_count}, VK_KHR_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
     const bool ext_swapchain_maintenance1 = ext_surface_maintenance1 &&
@@ -1800,7 +1814,7 @@ Error inspect_candidate(VkPhysicalDevice physical_device, VkSurfaceKHR surface, 
         && has_name({extensions, extension_count}, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
     QueriedFeatures features(surface && (khr_swapchain_maintenance1 || ext_swapchain_maintenance1),
                              unified_image_layouts_extension, address_commands_extension, native_heap, timing_extensions,
-                             has_name({extensions, extension_count}, VK_KHR_SHADER_FMA_EXTENSION_NAME), present_wait);
+                             has_name({extensions, extension_count}, VK_KHR_SHADER_FMA_EXTENSION_NAME), present_wait, mesh_extension);
     vkGetPhysicalDeviceFeatures2(physical_device, &features.core);
     struct RequiredFeature { VkBool32 available; const char* name; };
     const RequiredFeature required_features[]{
@@ -1831,8 +1845,8 @@ Error inspect_candidate(VkPhysicalDevice physical_device, VkSurfaceKHR surface, 
         {.available = native_heap ? VK_TRUE : features.vulkan12.runtimeDescriptorArray, .name = "runtimeDescriptorArray"},
         {.available = native_heap ? VK_TRUE : features.vulkan12.shaderSampledImageArrayNonUniformIndexing, .name = "shaderSampledImageArrayNonUniformIndexing"},
         {.available = native_heap ? VK_TRUE : features.vulkan12.shaderStorageImageArrayNonUniformIndexing, .name = "shaderStorageImageArrayNonUniformIndexing"},
-        {.available = features.mesh_shader.meshShader, .name = "meshShader"},
-        {.available = features.mesh_shader.taskShader, .name = "taskShader"},
+        {.available = desc.require_mesh_shaders ? features.mesh_shader.meshShader : VK_TRUE, .name = "meshShader"},
+        {.available = desc.require_mesh_shaders ? features.mesh_shader.taskShader : VK_TRUE, .name = "taskShader"},
     };
     for (const RequiredFeature& feature : required_features)
     {
@@ -1847,6 +1861,7 @@ Error inspect_candidate(VkPhysicalDevice physical_device, VkSurfaceKHR surface, 
 #if !defined(NOGRAPHICSAPI_TEST_BUFFER_COMMANDS)
     result.address_commands = address_commands_extension && features.address_commands.deviceAddressCommands == VK_TRUE;
 #endif
+    result.mesh_shaders = features.mesh_shader.meshShader == VK_TRUE && features.mesh_shader.taskShader == VK_TRUE;
     result.image_cube_array = features.core.features.imageCubeArray == VK_TRUE;
     result.texture_compression_bc = features.core.features.textureCompressionBC == VK_TRUE;
     result.texture_compression_astc = features.core.features.textureCompressionASTC_LDR == VK_TRUE;
@@ -1972,7 +1987,7 @@ Error create_descriptor_bindings(Device& device) noexcept
         const uint32 budget = index == 2 ? sampler_limit : image_limit;
         if (count > budget) count = budget;
         if (!count) return Error::unsupported;
-        VkDescriptorSetLayoutBinding binding{.binding = 0, .descriptorType = types[index], .descriptorCount = 1, .stageFlags = descriptor_stages};
+        VkDescriptorSetLayoutBinding binding{.binding = 0, .descriptorType = types[index], .descriptorCount = 1, .stageFlags = device.descriptor_stages};
         layout_info.pNext = &flags_info;
         layout_info.bindingCount = 1;
         layout_info.pBindings = &binding;
@@ -1991,7 +2006,7 @@ Error create_descriptor_bindings(Device& device) noexcept
         device.descriptor_counts[index] = binding.descriptorCount;
         device.fn.get_descriptor_offset(device.device, device.descriptor_layouts[index + 1], 0, &device.descriptor_offsets[index]);
     }
-    const VkPushConstantRange push_range{.stageFlags = descriptor_stages, .size = sizeof(void*)};
+    const VkPushConstantRange push_range{.stageFlags = device.descriptor_stages, .size = sizeof(void*)};
     const VkPipelineLayoutCreateInfo pipeline_info{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .setLayoutCount = 4,
@@ -2301,6 +2316,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     state->heap_properties = selected.heap_properties;
     state->descriptor_properties = selected.descriptor_properties;
     state->descriptor_heap = selected.descriptor_heap;
+    if (selected.mesh_shaders) state->descriptor_stages |= mesh_stages;
     state->swapchain_maintenance = selected.swapchain_maintenance;
     state->max_timeline_value_difference = selected.vulkan12_properties.maxTimelineSemaphoreValueDifference;
     state->heap_properties.pNext = nullptr;
@@ -2312,7 +2328,8 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     }
 
     QueriedFeatures enabled_features(state->swapchain_maintenance, selected.unified_image_layouts, selected.address_commands,
-                                     state->descriptor_heap, selected.relative_present, selected.exact_fma32, selected.present_wait);
+                                     state->descriptor_heap, selected.relative_present, selected.exact_fma32, selected.present_wait,
+                                     selected.mesh_shaders);
     enabled_features.present_id.presentId2 = selected.present_wait;
     enabled_features.present_wait.presentWait2 = selected.present_wait;
     enabled_features.fma.shaderFmaFloat32 = selected.exact_fma32;
@@ -2396,7 +2413,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     {
         enabled_device_extensions[enabled_device_extension_count++] = VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME;
     }
-    enabled_device_extensions[enabled_device_extension_count++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
+    if (selected.mesh_shaders) enabled_device_extensions[enabled_device_extension_count++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
     if (presentation)
     {
         enabled_device_extensions[enabled_device_extension_count++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
@@ -2472,8 +2489,12 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
             !state->fn.cmd_bind_descriptor_buffers || !state->fn.cmd_set_descriptor_offsets)
             return fail_device_creation(state, Error::driver_error, "The graphics driver did not provide the Vulkan descriptor buffer commands.");
     }
-    state->fn.cmd_draw_mesh_tasks = load_device_proc<PFN_vkCmdDrawMeshTasksEXT>(state->device, "vkCmdDrawMeshTasksEXT");
-    if (!state->fn.cmd_draw_mesh_tasks) return fail_device_creation(state, Error::driver_error, "The graphics driver did not provide vkCmdDrawMeshTasksEXT.");
+    if (selected.mesh_shaders)
+    {
+        state->fn.cmd_draw_mesh_tasks = load_device_proc<PFN_vkCmdDrawMeshTasksEXT>(state->device, "vkCmdDrawMeshTasksEXT");
+        if (!state->fn.cmd_draw_mesh_tasks)
+            return fail_device_creation(state, Error::driver_error, "The graphics driver did not provide vkCmdDrawMeshTasksEXT.");
+    }
     error = create_descriptor_bindings(*state);
     if (error != Error::none) return fail_device_creation(state, error);
     if (selected.address_commands)
@@ -2482,12 +2503,13 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
         state->fn.cmd_draw_indirect = load_device_proc<PFN_vkCmdDrawIndirect2KHR>(state->device, "vkCmdDrawIndirect2KHR");
         state->fn.cmd_draw_indexed_indirect = load_device_proc<PFN_vkCmdDrawIndexedIndirect2KHR>(state->device, "vkCmdDrawIndexedIndirect2KHR");
         state->fn.cmd_dispatch_indirect = load_device_proc<PFN_vkCmdDispatchIndirect2KHR>(state->device, "vkCmdDispatchIndirect2KHR");
-        state->fn.cmd_draw_mesh_tasks_indirect = load_device_proc<PFN_vkCmdDrawMeshTasksIndirect2EXT>(state->device, "vkCmdDrawMeshTasksIndirect2EXT");
+        if (selected.mesh_shaders)
+            state->fn.cmd_draw_mesh_tasks_indirect = load_device_proc<PFN_vkCmdDrawMeshTasksIndirect2EXT>(state->device, "vkCmdDrawMeshTasksIndirect2EXT");
         state->fn.cmd_copy_memory = load_device_proc<PFN_vkCmdCopyMemoryKHR>(state->device, "vkCmdCopyMemoryKHR");
         state->fn.cmd_copy_memory_to_image = load_device_proc<PFN_vkCmdCopyMemoryToImageKHR>(state->device, "vkCmdCopyMemoryToImageKHR");
         state->fn.cmd_copy_image_to_memory = load_device_proc<PFN_vkCmdCopyImageToMemoryKHR>(state->device, "vkCmdCopyImageToMemoryKHR");
         if (!state->fn.cmd_bind_index_buffer || !state->fn.cmd_draw_indirect || !state->fn.cmd_draw_indexed_indirect ||
-            !state->fn.cmd_dispatch_indirect || !state->fn.cmd_draw_mesh_tasks_indirect || !state->fn.cmd_copy_memory ||
+            !state->fn.cmd_dispatch_indirect || (selected.mesh_shaders && !state->fn.cmd_draw_mesh_tasks_indirect) || !state->fn.cmd_copy_memory ||
             !state->fn.cmd_copy_memory_to_image || !state->fn.cmd_copy_image_to_memory)
         {
             return fail_device_creation(state, Error::driver_error, "The graphics driver did not provide the enabled Vulkan device address commands.");
@@ -2495,8 +2517,9 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
     }
     else
     {
-        state->fn.cmd_draw_mesh_tasks_indirect_buffer = load_device_proc<PFN_vkCmdDrawMeshTasksIndirectEXT>(state->device, "vkCmdDrawMeshTasksIndirectEXT");
-        if (!state->fn.cmd_draw_mesh_tasks_indirect_buffer)
+        if (selected.mesh_shaders)
+            state->fn.cmd_draw_mesh_tasks_indirect_buffer = load_device_proc<PFN_vkCmdDrawMeshTasksIndirectEXT>(state->device, "vkCmdDrawMeshTasksIndirectEXT");
+        if (selected.mesh_shaders && !state->fn.cmd_draw_mesh_tasks_indirect_buffer)
             return fail_device_creation(state, Error::driver_error, "The graphics driver did not provide vkCmdDrawMeshTasksIndirectEXT.");
         state->buffer_map = new detail::BufferAddressMap{};
     }
@@ -2539,7 +2562,8 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
         .texture_compression_bc = selected.texture_compression_bc,
         .texture_compression_astc = selected.texture_compression_astc,
         .storage_input_output16 = selected.storage_input_output16,
-        .indirect_mesh_draw = true,
+        .mesh_shaders = selected.mesh_shaders,
+        .indirect_mesh_draw = selected.mesh_shaders,
         .storage_push_constant16 = selected.storage_push_constant16,
         .storage_root16 = !selected.descriptor_heap || selected.uniform_buffer16,
         .exact_fma32 = selected.exact_fma32,
@@ -4030,6 +4054,12 @@ PSO* create_graphics_pso(Device* device, const GraphicsPSODesc& desc) noexcept
 
 PSO* create_mesh_pso(Device* device, const MeshPSODesc& desc) noexcept
 {
+    assert(device && "create_mesh_pso called with a null device");
+    if (!device->caps.mesh_shaders)
+    {
+        if (error_callback) error_callback("This device does not support mesh shaders.", false);
+        return nullptr;
+    }
     return create_raster_pso(device, desc.mesh, desc.fragment, desc.color_targets, desc.depth_format,
                              desc.stencil_format, desc.rasterization, true, desc.task);
 }
@@ -4592,7 +4622,7 @@ void emit_root_pointer(CommandBuffer* commands, const void* root) noexcept
     assert(reinterpret_cast<uintptr>(root) % commands->state->caps.root_alignment == 0);
     if (!commands->state->descriptor_heap)
     {
-        vkCmdPushConstants(commands->command_buffer, commands->state->pipeline_layout, descriptor_stages, 0, sizeof(root), &root);
+        vkCmdPushConstants(commands->command_buffer, commands->state->pipeline_layout, commands->state->descriptor_stages, 0, sizeof(root), &root);
         return;
     }
     const VkPushDataInfoEXT info{
@@ -4897,6 +4927,7 @@ void dispatch_indirect(CommandBuffer* commands, const void* root, GpuRange argum
 void draw_meshlets(CommandBuffer* commands, const void* root, uint32x3 group_count) noexcept
 {
     assert(commands && commands->state);
+    assert(commands->state->caps.mesh_shaders);
     emit_root_pointer(commands, root);
     commands->state->fn.cmd_draw_mesh_tasks(commands->command_buffer, group_count.x, group_count.y, group_count.z);
 }

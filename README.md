@@ -119,7 +119,8 @@ Intel Macs, Simulator, tvOS and visionOS are not supported targets.
 ### Vulkan 1.4
 
 The Vulkan backend targets little-endian x86-64; utility math requires AVX2 and FMA.
-Vulkan 1.4 and [`VK_EXT_mesh_shader`][mesh-shader] are required. Descriptor storage uses one of two paths:
+Vulkan 1.4 is required, and so is [`VK_EXT_mesh_shader`][mesh-shader] unless the application sets
+`DeviceDesc::require_mesh_shaders = false`. Descriptor storage uses one of two paths:
 
 - **Native heaps (default):** [`VK_EXT_descriptor_heap`][descriptor-heap] with `VK_KHR_shader_untyped_pointers`.
 - **Legacy fallback (opt-in):** `VK_EXT_descriptor_buffer`, allowing GPUs/drivers without native descriptor heaps.

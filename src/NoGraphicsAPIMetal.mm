@@ -712,6 +712,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
             .texture_compression_bc = device->metal.supportsBCTextureCompression,
             .texture_compression_astc = true,
             .storage_input_output16 = true,
+            .mesh_shaders = true,
             .indirect_mesh_draw = [device->metal supportsFamily:MTLGPUFamilyApple9],
             .storage_push_constant16 = false,
             .storage_root16 = true,

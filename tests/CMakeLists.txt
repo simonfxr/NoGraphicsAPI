@@ -119,6 +119,12 @@ target_compile_definitions(test_barrier_batch PRIVATE NOGRAPHICSAPI_BARRIER_BATC
 add_test(NAME test_barrier_batch COMMAND test_barrier_batch)
 set_tests_properties(test_barrier_batch PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 FAIL_REGULAR_EXPRESSION "Validation Error;NoGraphicsAPI validation:")
 
+add_executable(test_mesh_requirement mesh_requirement_test.cpp)
+NoGraphicsAPI_disable_exceptions(test_mesh_requirement)
+target_link_libraries(test_mesh_requirement PRIVATE NoGraphicsAPI::NoGraphicsAPI)
+add_test(NAME test_mesh_requirement COMMAND test_mesh_requirement)
+set_tests_properties(test_mesh_requirement PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60 FAIL_REGULAR_EXPRESSION "Validation Error;NoGraphicsAPI validation:")
+
 add_executable(test_command_context command_context_test.cpp)
 NoGraphicsAPI_disable_exceptions(test_command_context)
 target_link_libraries(test_command_context PRIVATE NoGraphicsAPI::NoGraphicsAPI)
@@ -416,7 +422,7 @@ if(NOT APPLE)
         NOGRAPHICSAPI_TEST_BUFFER_COMMANDS $<TARGET_PROPERTY:NoGraphicsAPI,COMPILE_DEFINITIONS>)
 
     set(buffer_command_tests test_barrier_batch test_command_addresses test_texture_copy test_texture_alias test_root_data test_task_shader test_render_continuation
-        test_command_context test_timeline_retirement test_multithreading test_queue_families test_shader_abi)
+        test_command_context test_timeline_retirement test_multithreading test_queue_families test_shader_abi test_mesh_requirement)
     foreach(original IN LISTS buffer_command_tests)
         get_target_property(test_sources ${original} SOURCES)
         list(FILTER test_sources INCLUDE REGEX "\\.(cpp|mm)$")
@@ -451,7 +457,7 @@ if(NOT APPLE)
         NOGRAPHICSAPI_TEST_BUFFER_COMMANDS NOGRAPHICSAPI_TEST_DESCRIPTOR_BUFFER NOGRAPHICSAPI_TEST_LEGACY_PRESENTATION $<TARGET_PROPERTY:NoGraphicsAPI,COMPILE_DEFINITIONS>)
 
     set(descriptor_buffer_tests test_barrier_batch test_command_addresses test_texture_copy test_texture_alias test_root_data test_task_shader test_render_continuation
-        test_command_context test_timeline_retirement test_multithreading test_queue_families test_shader_abi)
+        test_command_context test_timeline_retirement test_multithreading test_queue_families test_shader_abi test_mesh_requirement)
     list(APPEND descriptor_buffer_tests test_texture_views test_root_storage16)
     if(WIN32)
         list(APPEND descriptor_buffer_tests test_presentation)

@@ -118,7 +118,7 @@ A resolve covers whole attachments, which must match the render area.
 ## Queues, formats and presentation
 
 The device has one general queue. Requests for compute-only or copy-only queues and mesh pipelines fail with a message;
-`DeviceCaps::indirect_mesh_draw` is false. D3D12 has 24-bit depth only together with stencil: `d24_unorm` leaves that plane unused, and
+`DeviceCaps::mesh_shaders` and `indirect_mesh_draw` are false. D3D12 has 24-bit depth only together with stencil: `d24_unorm` leaves that plane unused, and
 `sampled_depth` is `d32_float`. sRGB R8 and RG8, `r5g5b5a1_unorm`, `bgra8_uint`, `s8_uint`, ETC2 and ASTC formats are unsupported.
 
 Presentation uses a flip-model swapchain of at least three images with a frame latency waitable object. `immediate` needs tearing support,

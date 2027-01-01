@@ -345,7 +345,8 @@ static_assert(default_caps.queue_count == 0 && default_caps.general_queue_count 
 static_assert(default_caps.device_name == nullptr && default_caps.max_push_data_size == 0 &&
               default_caps.texture_heap_alignment == 0 &&
               !default_caps.texture_compression_bc &&
-              !default_caps.texture_compression_astc && !default_caps.storage_input_output16 && !default_caps.indirect_mesh_draw &&
+              !default_caps.texture_compression_astc && !default_caps.storage_input_output16 &&
+              !default_caps.mesh_shaders && !default_caps.indirect_mesh_draw &&
               !default_caps.storage_push_constant16 && !default_caps.storage_root16);
 constexpr gpu::DeviceInit default_device_init{};
 static_assert(default_device_init.device == nullptr &&
@@ -356,7 +357,7 @@ static_assert(default_device_desc.window == nullptr &&
               default_device_desc.desired_swapchain_image_count == 2 && default_device_desc.desired_queue_count == 1 &&
               !default_device_desc.steam_overlay_compatibility &&
               default_device_desc.desired_compute_queue_count == 0 && default_device_desc.desired_copy_queue_count == 0 &&
-              default_device_desc.timestamp_query_count == 256);
+              default_device_desc.timestamp_query_count == 256 && default_device_desc.require_mesh_shaders);
 constexpr gpu::uint32x2 default_uint32x2{};
 static_assert(default_uint32x2.x == 0 && default_uint32x2.y == 0);
 constexpr gpu::uint32x3 default_uint32x3{};
@@ -650,7 +651,7 @@ static_assert(__is_constructible(CommandBatch, std::initializer_list<gpu::Comman
     gpu::draw_indexed(a, root, range, gpu::IndexType::uint32, 3);
     gpu::draw_indirect(a, root, range);
     gpu::draw_indexed_indirect(a, root, range, gpu::IndexType::uint32, range);
-    gpu::draw_meshlets(a, root, {.x = 1, .y = 1, .z = 1});
+    if (caps.mesh_shaders) gpu::draw_meshlets(a, root, {.x = 1, .y = 1, .z = 1});
     if (caps.indirect_mesh_draw) gpu::draw_meshlets_indirect(a, root, range);
     gpu::end_render_pass(a);
     gpu::bind_pso(a, compute);

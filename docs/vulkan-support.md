@@ -27,7 +27,7 @@ conventional feature checked by device creation.
 | Descriptor storage (one of two paths) | **Default:** [`VK_EXT_descriptor_heap`][descriptor-heap] with [`VK_KHR_shader_untyped_pointers`][untyped-pointers]. **Alternative:** `VK_EXT_descriptor_buffer` with the [legacy fallback enabled](#descriptor-buffer-opt-in-and-startup-errors) in device creation and shader compilation. |
 | [`VK_KHR_device_address_commands`][address-commands] (optional) | Index, indirect, and copy commands consume GPU addresses directly. Otherwise addresses resolve to buffers and offsets. |
 | [`VK_KHR_unified_image_layouts`][unified-layouts] (optional) | Optimizes ordinary `GENERAL` image use; the public model is unchanged without it. |
-| [`VK_EXT_mesh_shader`][mesh-shader] | Required task and mesh shader support for direct and indirect workgroup draws. |
+| [`VK_EXT_mesh_shader`][mesh-shader] | Task and mesh shader support for direct and indirect workgroup draws. Required unless [turned off](#devices-without-mesh-shaders). |
 | Buffer device address | Gives GPU heaps 64-bit shader addresses for their lifetime and enables typed pointer fields in shared structures. |
 | Vulkan 1.3 `synchronization2` and `dynamicRendering` | Resource-free barriers and rendering without render-pass or framebuffer objects. |
 | Core Vulkan dynamic state | Command-set viewport, scissor, and exposed depth/stencil state. |
@@ -115,7 +115,7 @@ owning heap. Buffers therefore never need descriptor slots.
 | `dispatch_indirect()` | `vkCmdDispatchIndirect2KHR`. |
 | Buffer and texture copies | `vkCmdCopyMemoryKHR`, `vkCmdCopyMemoryToImageKHR`, and `vkCmdCopyImageToMemoryKHR`. |
 
-Vulkan always reports `DeviceCaps::indirect_mesh_draw`; the required mesh extension provides both address-based and buffer-based indirect commands.
+Vulkan reports `DeviceCaps::indirect_mesh_draw` together with `mesh_shaders`; the mesh extension provides both address-based and buffer-based indirect commands.
 
 Address commands use fully bound storage-buffer ranges. Interior ranges are valid, so applications
 can suballocate and pass only the relevant byte interval. Interior-pointer alignment, bounds, and
@@ -281,11 +281,18 @@ or clears, and only the last stores. Submit the full chain in order in one batch
 commands, synchronization, or other passes between segments. Each buffer sets its own bindings.
 
 The raster path has empty fixed vertex input because shaders fetch through GPU pointers. Mesh PSOs
-use `VK_EXT_mesh_shader`, with task and mesh support enabled as part of the fixed device baseline.
+use `VK_EXT_mesh_shader`, with task and mesh support enabled whenever the device has both.
 `MeshPSODesc::task` adds a task stage before `mesh`; direct and indirect draw counts then launch
 task workgroups, which cull or expand work through their payload and mesh dispatch. Empty task code
 launches mesh workgroups directly. `Stage::task` names task-stage hazards in barriers. All graphics
 stages share the same root ABI and descriptor heaps.
+
+### Devices without mesh shaders
+
+`DeviceDesc::require_mesh_shaders` defaults to true, and device selection rejects GPUs without task and mesh shaders.
+An application that draws without them can set it to false to accept such devices, e.g. Intel Xe-LP. Devices that have
+mesh shaders still enable them; `DeviceCaps::mesh_shaders` tells which. Without them `create_mesh_pso` returns null with
+a diagnostic, and neither mesh draws nor `Stage::task` and `Stage::mesh` may be used.
 
 ## Submission, presentation, and lifetime
 

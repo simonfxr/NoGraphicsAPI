@@ -468,6 +468,7 @@ struct DeviceCaps
     bool texture_compression_bc = false;
     bool texture_compression_astc = false;
     bool storage_input_output16 = false; // 16-bit shader stage inputs/outputs; enabled on Vulkan only when advertised.
+    bool mesh_shaders = false; // Mesh PSOs and direct task/mesh draws. Always true on Metal, always false on D3D12.
     bool indirect_mesh_draw = false;
     bool storage_push_constant16 = false; // Vulkan-only capability; not needed for 16-bit members of GPU roots.
     bool storage_root16 = false; // GPU roots can contain 16-bit floating-point and integer members.
@@ -521,6 +522,7 @@ struct DeviceDesc
     uint32 desired_copy_queue_count = 0;
     uint32 timestamp_query_count = 256; // Per command buffer; zero disables timestamps.
     bool allow_descriptor_buffer_fallback = false; // Legacy Vulkan GPUs/drivers without native heaps. Requires fallback shaders. Ignored on Metal and D3D12.
+    bool require_mesh_shaders = true; // Vulkan: reject devices without them. When off, check DeviceCaps::mesh_shaders. Ignored on Metal and D3D12.
     // Vulkan and D3D12: request one device by enumeration index or first case-sensitive name substring, before capability checks.
     uint32 device_index = ~0u;
     Span<const char> device_name{};
@@ -912,7 +914,7 @@ void draw_indexed_indirect(CommandBuffer* commands, const void* root, GpuRange i
 void dispatch(CommandBuffer* commands, const void* root, uint32x3 group_count) noexcept;
 void dispatch_indirect(CommandBuffer* commands, const void* root, GpuRange arguments) noexcept;
 void draw_meshlets(CommandBuffer* commands, const void* root, uint32x3 group_count) noexcept;
-// Requires DeviceCaps::indirect_mesh_draw. Direct task/mesh draws remain available on every supported device.
+// Requires DeviceCaps::indirect_mesh_draw. Direct task/mesh draws only require DeviceCaps::mesh_shaders.
 void draw_meshlets_indirect(CommandBuffer* commands, const void* root, GpuRange arguments, uint32 draw_count = 1, uint32 stride = 0) noexcept;
 
 } // namespace gpu
