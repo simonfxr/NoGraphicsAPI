@@ -39,7 +39,7 @@ Each GPU heap starts a window of its own. Views end with the heap, and at least 
 overruns a heap by less reads zeros and writes nothing. Shaders and copies can read and write heaps of every memory type: `cpu_visible` and
 `readback` heaps are the custom equivalents of D3D12 upload and readback heaps, which do not allow that. `gpu_upload` heaps are D3D12 GPU
 upload heaps, video memory that the CPU writes directly. They need resizable BAR and driver support, which `DeviceCaps::gpu_upload` reports.
-Without it they are `cpu_visible` heaps in system memory.
+Without it they are `cpu_visible` heaps in system memory. `staging` always uses the same heap properties as `cpu_visible`.
 
 A heap holds at most 4095 MiB, or 2047 MiB on WARP: views and heaps of 4 GiB, or 2 GiB on WARP, read zeros or remove the device.
 `gpu_only` heaps can be larger on discrete GPUs with buffers over 4 GiB. With unified memory they fail with an error, because large heaps in

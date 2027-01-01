@@ -403,7 +403,8 @@ int main(int argc, char** argv)
 
     // Both ends of the largest heap. Views and heaps only 1 MiB larger fail, on WARP already at 2 GiB.
     const uint64 largest = (uint64{warp ? 2u : 4u} << 30) - (1 << 20);
-    for (MemoryType memory : {MemoryType::cpu_visible, MemoryType::gpu_only, MemoryType::readback, MemoryType::gpu_upload})
+    constexpr MemoryType memory_types[]{ MemoryType::cpu_visible, MemoryType::gpu_only, MemoryType::readback, MemoryType::gpu_upload, MemoryType::staging };
+    for (MemoryType memory : memory_types)
     {
         const GpuHeap heap = create_gpu_heap(device, largest, memory);
         if (!check(heap.owner != nullptr, "largest heap")) continue;
@@ -1453,7 +1454,7 @@ int main(int argc, char** argv)
     check_failure(!create_compute_pso(device, {.code = {code, sizeof(code)}}), "damaged container");
     check_failure(!create_graphics_pso(device, {.fragment = tint, .color_targets = {color}}), "missing vertex shader");
     check_failure(!create_mesh_pso(device, {.mesh = vertex}), "mesh pipeline");
-    for (MemoryType memory : {MemoryType::cpu_visible, MemoryType::gpu_only, MemoryType::readback, MemoryType::gpu_upload})
+    for (MemoryType memory : memory_types)
     {
         const uint64 limit = memory == MemoryType::gpu_only && !warp ? uint64{1023} << 32 : largest;
         for (uint64 excess : {uint64{1}, uint64{1} << 20, uint64{1} << 30})

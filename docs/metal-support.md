@@ -10,7 +10,7 @@ See [supported devices](../README.md#metal) for the hardware baseline.
 
 `GpuHeap` exposes real 64-bit addresses from Metal buffers. Applications partition this storage and
 put typed GPU pointers in shared CPU/shader structures. Shaders dereference them directly, including
-vertex fetch, without buffer descriptors or per-resource binding calls. CPU-visible and GPU upload heaps use shared
+vertex fetch, without buffer descriptors or per-resource binding calls. CPU-visible, staging and GPU upload heaps use shared
 storage; GPU-only heaps use private storage. Textures occupy application-managed placement heaps.
 
 Texture creation takes a device and records no GPU commands. `initialize_texture()` is a no-op on Metal;

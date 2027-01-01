@@ -157,12 +157,12 @@ Driver versions identify checked configurations or minimum requirements (`+`); l
 Workaround: load individual fields directly instead of loading large structs. Linux drivers do not have this bug.
 
 Fallback rows require the descriptor-buffer opt-in in both device creation and shader compilation.
-Both paths still require the other features in the Vulkan implementation notes. Mapped heaps require coherent CPU-visible GPU memory.
+Both paths still require the other features in the Vulkan implementation notes, including coherent CPU-visible GPU memory.
 Enable PCIe ReBAR where available on discrete GPUs; integrated GPUs use UMA, with heap sizes depending on system configuration.
 
-GPUs without PCIe ReBAR support provide up to 256 MB of CPU-visible data heap memory. NoGraphicsAPI can be used on these GPUs,
-but applications must minimize CPU-visible data. GPU-only heaps have no ReBAR-related size limit; use copy commands to copy data
-into GPU-only heaps. Texture heaps are unaffected by PCIe ReBAR.
+Without PCIe ReBAR, CPU-visible video memory can be limited to 256 MiB. Use `MemoryType::staging` for bulk uploads:
+it prefers system memory so that directly accessed `cpu_visible` data and descriptors still fit.
+Copy from staging into GPU-only heaps and textures, which have no ReBAR-related size limit.
 
 [AMD Adrenalin 26.12.1](https://www.amd.com/en/resources/support-articles/release-notes/rn-rad-win-26-12-1.html)
 is the **minimum supported Windows driver for RDNA 2 iGPUs and dGPUs**. Its PETAFAB crash fix resolves the RDNA 2 driver issue affecting NoGraphicsAPI.

@@ -52,6 +52,7 @@ enum class MemoryType : uint8
     gpu_only,
     readback,
     gpu_upload, // CPU-mapped GPU memory. Same as cpu_visible where that is GPU memory already or DeviceCaps::gpu_upload is false.
+    staging,    // CPU writes, GPU copies. Prefer system memory over a limited CPU-visible video memory heap.
 };
 
 struct SizeAlign

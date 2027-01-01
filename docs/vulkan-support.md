@@ -56,16 +56,17 @@ must check their asset formats before using them.
 
 ## GPU heaps and application-side allocation
 
-The backend requires device-local host-visible coherent memory for upload heaps and descriptor
-heaps, plus compatible device-local memory for GPU-only heaps and textures. Readback heaps require
-host-visible coherent memory and prefer host-cached types, including system RAM on discrete GPUs.
-They stay mapped; callers must complete GPU writes and make them available to host reads before accessing them.
-Coherent memory needs no explicit mapped-range invalidation. GPU-only selections
-prefer a non-host-visible type, but can use a host-visible UMA type without mapping or exposing it.
-Upload and descriptor heaps have no host-only fallback. Non-coherent mapped memory is not used.
+`create_gpu_heap()` returns one application-sized block. All mapped heaps require host-visible coherent memory.
 
-`create_gpu_heap()` returns one application-sized block. `cpu_visible`, `gpu_only`, and `readback`
-provide addressable data storage; `gpu_upload` is the same as `cpu_visible`. Opaque texture and sampler descriptor heaps use separate creation APIs.
+- `cpu_visible`, `gpu_upload` and descriptor heaps require device-local memory.
+- `staging` prefers non-device-local memory for bulk copy sources. This keeps uploads out of the
+  limited CPU-visible video memory on devices without ReBAR. A unified heap works too.
+- `readback` prefers host-cached memory. Complete GPU writes and make them available to host reads
+  before accessing them. No explicit mapped-range invalidation is needed.
+- `gpu_only` requires device-local memory and prefers a non-host-visible type. A host-visible UMA
+  type is not mapped. Textures also require device-local memory.
+
+Opaque texture and sampler descriptor heaps use separate creation APIs.
 `GpuCpuRange<T>::size` is always bytes, regardless of `T`, and a GPU-only heap has a null CPU pointer.
 
 When device-address commands are unavailable, index, indirect and copy operations resolve addresses through

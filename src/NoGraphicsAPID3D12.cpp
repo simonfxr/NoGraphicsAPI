@@ -74,7 +74,7 @@ struct Device
     ID3D12CommandSignature* draw_signature = nullptr;
     ID3D12CommandSignature* draw_indexed_signature = nullptr;
     ID3D12CommandSignature* dispatch_signature = nullptr;
-    D3D12_HEAP_PROPERTIES heap_properties[4]{}; // By MemoryType.
+    D3D12_HEAP_PROPERTIES heap_properties[5]{}; // By MemoryType.
     uint64 view_size = 0; // Shaders reach this much of each window.
     uint64 max_heap_size = 0; // Without a CPU mapping. Others are limited to view_size.
     uint32 resource_stride = 0;
@@ -920,6 +920,7 @@ DeviceInit create_device(const DeviceDesc& desc) noexcept
 
     // Upload and readback heaps cannot have a UAV. The equivalent custom heaps can.
     device->heap_properties[static_cast<uint32>(MemoryType::cpu_visible)] = device->device->GetCustomHeapProperties(0, D3D12_HEAP_TYPE_UPLOAD);
+    device->heap_properties[static_cast<uint32>(MemoryType::staging)] = device->heap_properties[static_cast<uint32>(MemoryType::cpu_visible)];
     device->heap_properties[static_cast<uint32>(MemoryType::gpu_only)] = {.Type = D3D12_HEAP_TYPE_DEFAULT};
     device->heap_properties[static_cast<uint32>(MemoryType::readback)] = device->device->GetCustomHeapProperties(0, D3D12_HEAP_TYPE_READBACK);
     D3D12_FEATURE_DATA_D3D12_OPTIONS16 options16{};
